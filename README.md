@@ -21,6 +21,8 @@
 
 **[Download the Windows ZIP](https://github.com/j0nnyDiGITAL/change-of-heart/releases/tag/v2.0.0)** · [Previous v1.1.3 release](https://github.com/j0nnyDiGITAL/change-of-heart/releases/tag/v1.1.3)
 
+> **A Rust rewrite is in the works.** The goal is a more polished desktop app that keeps compatibility with existing Steam saves and preserves the backup and recovery safeguards. The Windows build linked above is the current release.
+
 For Persona 5 Royal on **Windows / Steam**. Extract the ZIP and run **P5R_Save_Editor.exe** with the game closed. **Save** updates the selected slot after verifying a backup. **Save a Copy** exports a separate file and leaves the slot unchanged. Review the changes before confirming.
 
 This is an unofficial fan tool. It retains the existing artwork and is not endorsed by Atlus or Sega.
