@@ -8,7 +8,6 @@
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20Steam%20%7C%20Steam%20Deck-red?style=for-the-badge&logo=steam)](https://github.com/j0nnyDiGITAL/change-of-heart)
 [![Built With](https://img.shields.io/badge/Built%20With-100%25%20Vibecoded%20⚡-ff007f?style=for-the-badge)](https://github.com/j0nnyDiGITAL/change-of-heart)
-[![Tests](https://img.shields.io/badge/Tests-188%2F188%20Passing%20(100%25)-brightgreen?style=for-the-badge)](https://github.com/j0nnyDiGITAL/change-of-heart)
 [![FAQ](https://img.shields.io/badge/FAQ-Read%20Knowledge%20Base-orange?style=for-the-badge)](docs/FAQ.md)
 [![License](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20j0nny%20DiGITAL-ff5e5b?style=for-the-badge&logo=kofi&logoColor=white)](https://ko-fi.com/j0nnydigital)
@@ -17,6 +16,15 @@
 
 > [!NOTE]
 > ⚡ **100% Pure Vibecoded**: This entire application — from the AES-256 binary cryptography and multi-save oracle diffing to the standalone desktop UI and test suite — was built and reverse-engineered collaboratively via AI-driven pair programming sessions between **j0nnyDiGITAL**, **Hermes Agent**, and **Antigravity**.
+
+## Download Change of Heart 2.0
+
+**[Download the Windows ZIP](https://github.com/j0nnyDiGITAL/change-of-heart/releases/tag/v2.0.0)** · [Previous v1.1.3 release](https://github.com/j0nnyDiGITAL/change-of-heart/releases/tag/v1.1.3)
+
+For Persona 5 Royal on **Windows / Steam**. Extract the ZIP and run **P5R_Save_Editor.exe** with the game closed. **Save** updates the selected slot after verifying a backup. **Save a Copy** exports a separate file and leaves the slot unchanged. Review the changes before confirming.
+
+This is an unofficial fan tool. It retains the existing artwork and is not endorsed by Atlus or Sega.
+
 
 ---
 
