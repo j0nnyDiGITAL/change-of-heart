@@ -8,7 +8,7 @@ mirrored-field consistency, CRC integrity, and side-by-side comparison between t
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
-from .crypto import SaveContainer, calc_crc
+from .crypto import MAX_SAVE_FILE_BYTES, SaveContainer, calc_crc, read_bounded_file
 from .editor import SaveEditor, CONFIDANT_ARCANA_MAP
 from .environment import check_running_processes
 from tools.binary_diff_oracle import audit_save_mutation
@@ -22,10 +22,11 @@ def _get_editor_and_bytes(source: Union[SaveEditor, bytes, str, Path]) -> Tuple[
             raw = source.save_to_bytes()
         return source, raw
     elif isinstance(source, bytes):
+        if len(source) > MAX_SAVE_FILE_BYTES:
+            raise ValueError(f"Save buffer exceeds {MAX_SAVE_FILE_BYTES // (1024 * 1024)}MB limit.")
         return SaveEditor(source), source
     elif isinstance(source, (str, Path)):
-        p = Path(source).resolve()
-        raw = p.read_bytes()
+        raw = read_bounded_file(source, MAX_SAVE_FILE_BYTES)
         return SaveEditor(raw), raw
     raise TypeError(f"Unsupported source type: {type(source)}")
 

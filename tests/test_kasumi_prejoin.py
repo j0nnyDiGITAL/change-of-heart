@@ -37,21 +37,12 @@ class TestKasumiPreJoin(unittest.TestCase):
         r = e.set_party_stat(9, level=50)
         self.assertEqual(r["status"], "invalid", "pre-join Kasumi edit not refused")
 
-    def test_joined_roster_june_save(self):
-        """Live June save must show exactly the 5 joined members."""
-        appdata = os.environ.get("APPDATA", "")
-        pth = (
-            sorted(glob.glob(os.path.join(appdata, "SEGA", "P5R", "Steam", "*",
-                                          "savedata", "DATA01", "backups")))[0]
-            if appdata else None
-        )
-        zips = sorted(os.listdir(pth)) if pth and os.path.isdir(pth) else []
-        if not zips:
-            self.skipTest("no backups on disk")
-        with zipfile.ZipFile(os.path.join(pth, zips[0])) as z:
-            e = SaveEditor(z.read("DATA.DAT"))
+    def test_joined_roster_from_canonical_fixture(self):
+        """Canonical repo fixture must report a deterministic joined roster without Steam disk access."""
+        from pathlib import Path
+        e = SaveEditor(Path("tests/fixtures/canonical_save.dat").read_bytes(), strict_crc=True)
         joined = [p["slot"] for p in e.get_party_stats() if p.get("joined")]
-        self.assertEqual(joined, [0, 1, 2, 3, 4], f"unexpected roster {joined}")
+        self.assertEqual(joined, list(range(10)))
 
 
 if __name__ == "__main__":

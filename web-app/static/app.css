@@ -282,6 +282,7 @@ body {
 }
 
 .p5-top-strip {
+  flex-wrap: wrap;
   background: rgba(12, 12, 18, 0.98);
   border-bottom: 4px solid var(--p5-crimson);
   padding: 16px 35px;
@@ -295,10 +296,15 @@ body {
 
 .save-selector-box {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
-  flex: 1;
+  flex: 1 1 650px;
   min-width: 0;
+}
+
+.save-selector-box .p5-select {
+  min-width: 120px;
 }
 
 .save-selector-box .p5-btn-action {

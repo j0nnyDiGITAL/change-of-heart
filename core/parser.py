@@ -128,6 +128,12 @@ class PlayerNameBlock:
         return bytes(b)
 
 
+PC_0X31_VERSION = 0x31
+PS4_0X2D_VERSION = 0x2D000000
+PC_0X31_HEADER_SIZE = 0x190
+PC_0X31_MIN_DATA_SIZE = 0x30720
+
+
 class GameDataParser:
     """Parses data payload sub-blocks in 0x2D format.
 
@@ -139,7 +145,7 @@ class GameDataParser:
     """
 
     def __init__(self):
-        self.version: int = 0x2D000000
+        self.version: int = PS4_0X2D_VERSION
         self.header: SaveHeader = SaveHeader()
         self.player_names: PlayerNameBlock = PlayerNameBlock()
         self.blocks_raw: Dict[int, bytes] = {}
@@ -162,7 +168,7 @@ class GameDataParser:
 
         # Real PC saves use version 0x31 (verified 2026-08-06). The layout is
         # NOT a block stream; keep the payload verbatim and stop parsing.
-        if self.version != 0x2D000000:
+        if self.version == PC_0X31_VERSION:
             self.is_pc_0x31 = True
             self.blocks_raw = {}
             if len(data_bytes) >= 0x139AC:
@@ -185,6 +191,12 @@ class GameDataParser:
                 if norm_group:
                     self.player_names.group_name_utf8 = norm_group
                     self.player_names.group_name_game = norm_group
+            return
+
+        if self.version != PS4_0X2D_VERSION:
+            # Unknown / unsupported format: do NOT silently treat as writable PC 0x31
+            self.is_pc_0x31 = False
+            self.blocks_raw = {}
             return
 
         # 0x2D format (converted PS4 / synthetic): parse sub-header first

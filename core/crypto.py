@@ -30,6 +30,59 @@ except ImportError:
 P5R_CRYPT_KEY_B64 = b"3lOZS0kYSoOOtkC4c7IDfvNXnxIprUPTlUGVC3yBJF0="
 P5R_CRYPT_KEY = base64.b64decode(P5R_CRYPT_KEY_B64)  # Exactly 32 bytes (256 bits)
 
+# Shared size/decompression bounds across local, upload, compare, donor, and restore paths
+MAX_SAVE_FILE_BYTES = 5 * 1024 * 1024          # 5 MB raw save container limit
+MAX_HEADER_DECOMPRESSED_BYTES = 64 * 1024      # 64 KB decompressed header limit (real: 0x190 = 400 B)
+MAX_DATA_DECOMPRESSED_BYTES = 2 * 1024 * 1024  # 2 MB decompressed payload limit (real PC 0x31: 0x30720 = 198,432 B)
+MAX_BASE64_UPLOAD_CHARS = ((MAX_SAVE_FILE_BYTES + 2) // 3) * 4 + 4096
+
+
+def _decompress_bounded(data: bytes, max_bytes: int, label: str) -> bytes:
+    """Decompress a zlib stream with an explicit upper bound to prevent decompression bombs."""
+    decomp = zlib.decompressobj()
+    out = decomp.decompress(data, max_bytes + 1)
+    if len(out) > max_bytes:
+        raise ValueError(f"{label} decompressed size exceeds {max_bytes} byte limit")
+    tail = decomp.flush()
+    if len(out) + len(tail) > max_bytes:
+        raise ValueError(f"{label} decompressed size exceeds {max_bytes} byte limit")
+    if not decomp.eof:
+        raise ValueError(f"{label} zlib stream is truncated or incomplete")
+    return out + tail
+
+
+def read_bounded_file(path, max_bytes: int = MAX_SAVE_FILE_BYTES) -> bytes:
+    """Read a file up to max_bytes, rejecting oversized files before reading unboundedly."""
+    from pathlib import Path
+    p = Path(path).resolve()
+    if not p.is_file():
+        raise FileNotFoundError(f"Save file not found: {p}")
+    size = p.stat().st_size
+    if size > max_bytes:
+        raise ValueError(f"Save file exceeds {max_bytes // (1024 * 1024)}MB limit ({size} bytes).")
+    with open(p, "rb") as f:
+        data = f.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(f"Save file exceeds {max_bytes // (1024 * 1024)}MB limit.")
+    return data
+
+
+def decode_bounded_base64(b64_str: str, max_bytes: int = MAX_SAVE_FILE_BYTES) -> bytes:
+    """Decode Base64 upload payload with strict length and character validation."""
+    if not isinstance(b64_str, str) or not b64_str:
+        raise ValueError("No file content uploaded.")
+    stripped = "".join(b64_str.split())
+    max_chars = ((max_bytes + 2) // 3) * 4
+    if len(stripped) > max_chars:
+        raise ValueError(f"Uploaded save exceeds {max_bytes // (1024 * 1024)}MB limit.")
+    try:
+        raw_bytes = base64.b64decode(stripped, validate=True)
+    except Exception as e:
+        raise ValueError(f"Invalid Base64 upload payload: {e}") from e
+    if len(raw_bytes) > max_bytes:
+        raise ValueError(f"Uploaded save exceeds {max_bytes // (1024 * 1024)}MB limit.")
+    return raw_bytes
+
 
 def align_offset(offset: int, alignment: int = 16) -> int:
     """Align offset to nearest multiple of alignment."""
@@ -101,6 +154,8 @@ class SaveContainer:
         If strict_crc is True, raises ValueError immediately on outer or inner CRC
         mismatch or corrupt length boundaries rather than only logging warnings.
         """
+        if len(buffer) > MAX_SAVE_FILE_BYTES:
+            raise ValueError(f"Save file buffer exceeds {MAX_SAVE_FILE_BYTES} byte limit (got {len(buffer)})")
         if len(buffer) < 0x34:
             raise ValueError(f"Save file buffer too small (< 0x34 bytes: got {len(buffer)})")
 
@@ -126,6 +181,9 @@ class SaveContainer:
             decrypted_payload = aes_decrypt(encrypted_payload, self.file_iv)
             buffer_dec = buffer[:0x20] + decrypted_payload
 
+        if len(buffer_dec) < 0x40:
+            raise ValueError(f"Decrypted save container too small (< 0x40 bytes: got {len(buffer_dec)})")
+
         (
             self.header_size,
             self.header_size_comp,
@@ -135,22 +193,46 @@ class SaveContainer:
             self.data_crc,
         ) = struct.unpack("<HHIIII", buffer_dec[0x20:0x34])
 
-        # Header extraction
+        # Header extraction with declared-length and bounds validation
         if self.save_flags & 1:
+            if self.header_size_comp <= 0x40 or self.header_size_comp > len(buffer_dec):
+                raise ValueError(
+                    f"Malformed compressed header bounds: header_size_comp=0x{self.header_size_comp:X}, container=0x{len(buffer_dec):X}"
+                )
             raw_header = buffer_dec[0x40:self.header_size_comp]
-            self.header_bytes = zlib.decompress(raw_header)
+            self.header_bytes = _decompress_bounded(raw_header, MAX_HEADER_DECOMPRESSED_BYTES, "Header")
+            if self.header_size != 0x40 + len(self.header_bytes):
+                raise ValueError(
+                    f"Declared header_size (0x{self.header_size:X}) does not match decompressed length (0x{0x40 + len(self.header_bytes):X})"
+                )
             data_offset = self.header_size_comp
         else:
+            if self.header_size < 0x40 or self.header_size > len(buffer_dec):
+                raise ValueError(
+                    f"Malformed uncompressed header bounds: header_size=0x{self.header_size:X}, container=0x{len(buffer_dec):X}"
+                )
             self.header_bytes = buffer_dec[0x40:self.header_size]
             data_offset = self.header_size
 
         data_offset = align_offset(data_offset, 16)
 
-        # Data block extraction
+        # Data block extraction with declared-length and bounds validation
         if self.save_flags & 2:
+            if self.data_size_comp == 0 or data_offset + self.data_size_comp > len(buffer_dec):
+                raise ValueError(
+                    f"Malformed compressed data bounds: offset=0x{data_offset:X}, size_comp=0x{self.data_size_comp:X}, container=0x{len(buffer_dec):X}"
+                )
             raw_data = buffer_dec[data_offset:data_offset + self.data_size_comp]
-            self.data_bytes = zlib.decompress(raw_data)
+            self.data_bytes = _decompress_bounded(raw_data, MAX_DATA_DECOMPRESSED_BYTES, "Data")
+            if len(self.data_bytes) != self.data_size:
+                raise ValueError(
+                    f"Declared data_size (0x{self.data_size:X}) does not match decompressed length (0x{len(self.data_bytes):X})"
+                )
         else:
+            if data_offset + self.data_size > len(buffer_dec):
+                raise ValueError(
+                    f"Malformed uncompressed data bounds: offset=0x{data_offset:X}, data_size=0x{self.data_size:X}, container=0x{len(buffer_dec):X}"
+                )
             self.data_bytes = buffer_dec[data_offset:data_offset + self.data_size]
 
         # Inner Data CRC Check

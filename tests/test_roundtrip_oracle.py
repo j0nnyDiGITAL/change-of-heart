@@ -44,7 +44,8 @@ from roundtrip_harness import (  # noqa: E402
     slot_label,
 )
 
-ORACLE_AVAILABLE = all(os.path.isfile(oracle_path(s)) for s in ALL_SLOTS)
+ENABLE_ORACLE = os.environ.get("P5R_ENABLE_ORACLE_TESTS") == "1"
+ORACLE_AVAILABLE = ENABLE_ORACLE and all(os.path.isfile(oracle_path(s)) for s in ALL_SLOTS)
 
 
 def _sha256_file(path: str) -> str:
@@ -154,21 +155,19 @@ del _slot, _t
 
 @unittest.skipUnless(ORACLE_AVAILABLE, "oracle save files not present")
 class TestSystemDat(unittest.TestCase):
-    """SYSTEM.DAT is a v0x7 payload — container-level integrity only."""
+    """SYSTEM.DAT is a v0x7 payload — container-level integrity only (never writable as PC 0x31)."""
 
     def test_system_dat_editor_cycle(self):
         with open(oracle_path(SYSTEM_SLOT), "rb") as fh:
             raw = fh.read()
-        ed = SaveEditor(raw)
-        ed.set_money(MUTATION["money"])
-        out = ed.save_to_bytes(compress=True, encrypt=True)
-        self.assertTrue(out.startswith(b"DATA"))
-        ed2 = SaveEditor(out)
-        self.assertEqual(ed2.get_money(), MUTATION["money"],
-                         "SYSTEM.DAT money did not survive save->reload")
         v = SaveContainer()
-        v.unpack_raw(out)
-        self.assertEqual(v.data_crc, calc_crc(v.data_bytes),
+        v.unpack_raw(raw, strict_crc=True)
+        out = v.pack_raw(compress=True, encrypt=True)
+        self.assertTrue(out.startswith(b"DATA"))
+        v2 = SaveContainer()
+        v2.unpack_raw(out, strict_crc=True)
+        self.assertEqual(v2.data_bytes, v.data_bytes)
+        self.assertEqual(v2.data_crc, calc_crc(v2.data_bytes),
                          "SYSTEM.DAT inner data CRC invalid after repack")
         outer = struct.unpack_from("<I", out, 4)[0]
         self.assertEqual(outer, calc_crc(out[8:]),

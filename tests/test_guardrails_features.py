@@ -98,7 +98,8 @@ class TestBackupRestore(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="p5r_backup_test_"))
         self.save = self.tmp / "DATA01" / "DATA.DAT"
         self.save.parent.mkdir(parents=True)
-        self.save.write_bytes(b"ORIGINAL-BYTES")
+        self.orig_bytes = Path("tests/fixtures/canonical_save.dat").read_bytes()
+        self.save.write_bytes(self.orig_bytes)
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -116,13 +117,16 @@ class TestBackupRestore(unittest.TestCase):
 
     def test_restore_roundtrip(self):
         backup = create_timestamped_backup(self.save)
-        self.save.write_bytes(b"MODIFIED-BYTES")
+        ed = SaveEditor(self.orig_bytes, strict_crc=True)
+        ed.set_money(765432)
+        mod_bytes = ed.save_to_bytes()
+        self.save.write_bytes(mod_bytes)
         safety = restore_backup(self.save, backup)
-        self.assertEqual(self.save.read_bytes(), b"ORIGINAL-BYTES")
+        self.assertEqual(self.save.read_bytes(), self.orig_bytes)
         # Pre-restore state preserved for reversibility.
         self.assertTrue(safety.exists())
         with zipfile.ZipFile(safety) as zf:
-            self.assertEqual(zf.read("DATA.DAT"), b"MODIFIED-BYTES")
+            self.assertEqual(zf.read("DATA.DAT"), mod_bytes)
 
     def test_restore_rejects_wrong_archive(self):
         other = self.tmp / "other.zip"

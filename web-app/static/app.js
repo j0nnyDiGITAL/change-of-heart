@@ -271,6 +271,40 @@ const PASSIVE_AFFINITY_SKILLS = {
   964: { elem: "psy", type: "Dr" }    // Drain Psy
 };
 
+// Status and scene navigation are shared by startup and transaction controls.
+function setStatus(message) {
+  for (const id of ["status-text", "bottomStatus"]) {
+    const element = document.getElementById(id);
+    if (element) element.textContent = message;
+  }
+}
+
+function switchStage(stageId, button) {
+  const target = document.getElementById(`stage-${stageId}`);
+  if (!target) return;
+  const current = document.querySelector(".p5-stage-view.active");
+  if (current === target) return;
+
+  P5Audio.playSwitch();
+  document.body.dataset.stage = stageId;
+  document.querySelectorAll(".p5-nav-item").forEach(el => el.classList.remove("active"));
+  const activeButton = button || document.querySelector(`.p5-nav-item[onclick*="'${stageId}'"]`);
+  if (activeButton) activeButton.classList.add("active");
+
+  if (current) {
+    current.classList.remove("active");
+    current.classList.add("stage-exit");
+    setTimeout(() => current.classList.remove("stage-exit"), 170);
+  }
+  target.classList.remove("stage-exit");
+  void target.offsetWidth;
+  target.classList.add("active");
+
+  if (stageId === "inventory") renderUnifiedItemList();
+  if (stageId === "confidants") renderConfidants();
+  if (stageId === "compendium") renderCompendium();
+}
+
 // Lifecycle
 document.addEventListener("DOMContentLoaded", async () => {
   startUiHeartbeat(); // FIRST — prove the WebView UI is alive (main.py watchdog).
@@ -318,6 +352,7 @@ async function loadDatabase() {
 async function refreshDiscovery() {
   try {
     const res = await fetch("/api/discovery");
+    if (!res.ok) throw new Error(`Discovery returned HTTP ${res.status}`);
     const data = await res.json();
     const dropdown = document.getElementById("saveFileDropdown");
     dropdown.innerHTML = "";
@@ -336,6 +371,7 @@ async function refreshDiscovery() {
     }
   } catch (err) {
     console.error("Discovery error:", err);
+    setStatus("Could not scan saves. Try Refresh or Browse.");
   }
 }
 
@@ -405,8 +441,11 @@ function onManualFileSelected(event) {
 
 function _applyLoadedSaveData(data, displayPath) {
   CURRENT_SAVE = data;
+  window.__LOAD_BASELINE = JSON.parse(JSON.stringify(data));
   CURRENT_FILE_PATH = data.file_path || displayPath;
   CURRENT_SESSION_TOKEN = data.token || null;
+  PENDING_SAVE_MODE = null;
+  syncSaveButtons();
   if (data.notice) renderSameSaveNotice(data.notice);
   INITIAL_CONFIDANT_RANKS = {};
   Object.entries(data.confidants || {}).forEach(([arc, c]) => {
@@ -634,7 +673,28 @@ function renderPartySelector() {
   });
 }
 
+function _syncMemberStatInputsFromDom() {
+  if (!CURRENT_SAVE?.party || !CURRENT_SAVE.party[ACTIVE_MEMBER_INDEX]) return;
+  const mem = CURRENT_SAVE.party[ACTIVE_MEMBER_INDEX];
+  const lvEl = document.getElementById("memberLevel");
+  const hpEl = document.getElementById("memberHP");
+  const spEl = document.getElementById("memberSP");
+  if (lvEl && lvEl.value !== "") {
+    const lv = parseInt(lvEl.value, 10);
+    if (!Number.isNaN(lv)) mem.level = lv;
+  }
+  if (hpEl && hpEl.value !== "") {
+    const hp = parseInt(hpEl.value, 10);
+    if (!Number.isNaN(hp)) mem.hp = hp;
+  }
+  if (spEl && spEl.value !== "") {
+    const sp = parseInt(spEl.value, 10);
+    if (!Number.isNaN(sp)) mem.sp = sp;
+  }
+}
+
 function selectPartyMemberByIndex(idx) {
+  _syncMemberStatInputsFromDom();
   const select = document.getElementById("partyMemberSelect");
   if (select) {
     select.value = idx;
@@ -658,9 +718,9 @@ function renderActiveMember() {
   if (charNameEl) charNameEl.textContent = member.name.toUpperCase();
 
   document.getElementById("activeMemberBadge").textContent = `SLOT ${member.slot} // ${member.name.toUpperCase()}`;
-  document.getElementById("memberLevel").value = member.level || 1;
-  document.getElementById("memberHP").value = member.hp || 100;
-  document.getElementById("memberSP").value = member.sp || 50;
+  document.getElementById("memberLevel").value = member.level ?? 1;
+  document.getElementById("memberHP").value = member.hp ?? 0;
+  document.getElementById("memberSP").value = member.sp ?? 0;
 
   // Dynamic Party Standee Image Mapping
   const standeeImg = document.getElementById("partyMemberStandeeImg");
@@ -833,6 +893,9 @@ function renderStockChips() {
 }
 
 function selectStockSlot(slotIdx) {
+  if (CURRENT_SAVE && CURRENT_SAVE.party?.[ACTIVE_MEMBER_INDEX]?.slot === 0) {
+    saveCurrentDeckToActiveTarget();
+  }
   ACTIVE_STOCK_SLOT = slotIdx;
   const stockBadge = document.getElementById("stockSlotBadge");
   if (stockBadge) stockBadge.textContent = slotIdx === 0 ? "SLOT 0 (EQUIPPED)" : `STOCK SLOT ${slotIdx}`;
@@ -903,22 +966,30 @@ function onPersonaSelectChange() {
 function saveCurrentDeckToActiveTarget() {
   if (!CURRENT_SAVE) return;
 
-  const pid = parseInt(document.getElementById("personaSelect").value) || 0;
+  const pidRaw = parseInt(document.getElementById("personaSelect").value, 10);
+  const pid = Number.isNaN(pidRaw) ? 0 : pidRaw;
   const isEmpty = pid === 0;
   const pName = isEmpty ? "Empty Slot" : (DB.personas.find(p => p.id === pid)?.name || "Persona");
-  const lvl = isEmpty ? 0 : (parseInt(document.getElementById("personaLevel").value) || 1);
-  const trait = isEmpty ? 0 : (parseInt(document.getElementById("personaTraitSelect").value) || 0);
+  const lvlRaw = parseInt(document.getElementById("personaLevel").value, 10);
+  const lvl = isEmpty ? 0 : (Number.isNaN(lvlRaw) ? 1 : lvlRaw);
+  const traitRaw = parseInt(document.getElementById("personaTraitSelect").value, 10);
+  const trait = isEmpty ? 0 : (Number.isNaN(traitRaw) ? 0 : traitRaw);
+  const _stat = (id) => {
+    const v = parseInt(document.getElementById(id).value, 10);
+    return Number.isNaN(v) ? 10 : v;
+  };
   const stats = isEmpty ? [0,0,0,0,0] : [
-    parseInt(document.getElementById("stat_st").value) || 10,
-    parseInt(document.getElementById("stat_ma").value) || 10,
-    parseInt(document.getElementById("stat_en").value) || 10,
-    parseInt(document.getElementById("stat_ag").value) || 10,
-    parseInt(document.getElementById("stat_lu").value) || 10
+    _stat("stat_st"),
+    _stat("stat_ma"),
+    _stat("stat_en"),
+    _stat("stat_ag"),
+    _stat("stat_lu")
   ];
   const skills = [];
   for (let i = 0; i < 8; i++) {
     const el = document.getElementById(`skillSlot_${i}`);
-    skills.push(el ? parseInt(el.value) || 0 : 0);
+    const sv = el ? parseInt(el.value, 10) : 0;
+    skills.push(Number.isNaN(sv) ? 0 : sv);
   }
 
   const member = CURRENT_SAVE.party[ACTIVE_MEMBER_INDEX];
@@ -930,6 +1001,7 @@ function saveCurrentDeckToActiveTarget() {
     while (CURRENT_SAVE.joker_stock.length < 12) {
       CURRENT_SAVE.joker_stock.push({ slot: CURRENT_SAVE.joker_stock.length, empty: true });
     }
+    const prevEntry = CURRENT_SAVE.joker_stock[ACTIVE_STOCK_SLOT] || {};
 
     CURRENT_SAVE.joker_stock[ACTIVE_STOCK_SLOT] = {
       slot: ACTIVE_STOCK_SLOT,
@@ -937,10 +1009,11 @@ function saveCurrentDeckToActiveTarget() {
       persona: isEmpty ? null : pName,
       level: lvl,
       trait_id: trait,
+      exp: isEmpty ? 0 : (prevEntry.exp ?? 0),
       stats: stats,
       skills: skills,
       empty: isEmpty,
-      flags: isEmpty ? 0 : 1
+      flags: isEmpty ? 0 : (prevEntry.flags || 1)
     };
 
     if (ACTIVE_STOCK_SLOT === 0 && !isEmpty) {
@@ -949,14 +1022,16 @@ function saveCurrentDeckToActiveTarget() {
     renderStockChips();
   } else {
     // Teammate: save directly to their persona
+    const prevP = member.persona || {};
     member.persona = {
       persona_id: pid,
       persona: pName,
       level: lvl,
       trait_id: trait,
+      exp: isEmpty ? 0 : (prevP.exp ?? 0),
       stats: stats,
       skills: skills,
-      flags: isEmpty ? 0 : 1
+      flags: isEmpty ? 0 : (prevP.flags || 1)
     };
   }
 
@@ -2730,9 +2805,16 @@ function buildPendingChangesReceipt(normPayload) {
   });
   return lines;
 }
-function showPendingChangesModal(lines, onConfirm) {
+function showPendingChangesModal(lines, onConfirm, mode) {
   const modal = document.getElementById("pendingChangesModal");
-  if (!modal) { onConfirm(); return; }
+  if (!modal) {
+    setStatus("The review dialog is unavailable. No changes were saved.");
+    return;
+  }
+  const destination = document.getElementById("pendingChangesDestination");
+  if (destination) destination.textContent = mode === "in_place"
+    ? `Save to ${CURRENT_FILE_PATH}. The original file is backed up in this slot's backups folder before replacement.`
+    : `Export ${_suggestedCopyName()}. The loaded save will not change.`;
   const countEl = document.getElementById("pendingChangesCount");
   if (countEl) countEl.textContent = String(lines.length);
   const listEl = document.getElementById("pendingChangesList");
@@ -2740,11 +2822,14 @@ function showPendingChangesModal(lines, onConfirm) {
     listEl.innerHTML = lines.map(l => `
       <div style="display:flex; align-items:center; gap:8px; padding:5px 10px; border-left:3px solid ${l.kind === "remove" ? "#FF5252" : "#FFE600"}; background:#11151E; margin-bottom:4px;">
         <span style="font-size:10px; font-weight:900; color:${l.kind === "remove" ? "#FF5252" : "#FFE600"};">${l.kind === "remove" ? "REMOVE" : "SET"}</span>
-        <span style="font-size:13px; color:#FFF;">${l.text}</span>
+        <span style="font-size:13px; color:#FFF;">${escapeHtml(l.text ?? `${l.category} / ${l.name}: ${JSON.stringify(l.from) ?? "not set"} -> ${JSON.stringify(l.to) ?? "not set"}`)}</span>
       </div>`).join("");
   }
   const confirmBtn = document.getElementById("pendingChangesConfirm");
-  if (confirmBtn) confirmBtn.onclick = () => { modal.style.display = "none"; onConfirm(); };
+  if (confirmBtn) {
+    confirmBtn.textContent = mode === "in_place" ? "BACK UP & SAVE" : "EXPORT COPY";
+    confirmBtn.onclick = () => { modal.style.display = "none"; onConfirm(); };
+  }
   modal.style.display = "flex";
 }
 
@@ -3233,723 +3318,5 @@ function injectGodBuild(buildKey) {
   renderActiveMember();
   renderStockChips();
   alert(`★ God-Tier Build (${buildKey.toUpperCase()}) ${action} and equipped to Joker!`);
-}
-
-// Save Changes & Re-Sign
-async function saveActiveSaveFile() {
-  if (!CURRENT_SAVE || !CURRENT_FILE_PATH) {
-    alert("No active save file loaded.");
-    return;
-  }
-
-  // Check for Sequence Breaking Risks
-  const risks = collectAllSequenceBreakRisks();
-  if (risks.length > 0) {
-    const listEl = document.getElementById("safetyWarningList");
-    if (listEl) {
-      listEl.innerHTML = risks.map(r => `
-        <div style="background:rgba(0,0,0,0.5); border-left:3px solid #FF9F1C; padding:8px 10px; border-radius:0 4px 4px 0; font-size:11px;">
-          <div style="font-weight:800; color:var(--p5-white); margin-bottom:2px;">${r.arcana}: <span style="color:#FF9F1C;">${r.badge}</span></div>
-          <div style="color:#A0A0B5;">${r.detail}</div>
-        </div>
-      `).join("");
-    }
-    const modal = document.getElementById("sequenceBreakSafetyModal");
-    if (modal) {
-      modal.classList.add("open");
-      return;
-    }
-  }
-
-  await executeSavePayload();
-}
-
-async function executeSavePayload(skipReview) {
-  if (!CURRENT_SAVE || !CURRENT_FILE_PATH) return;
-
-  // Persist Header & Profile Inputs
-  if (!CURRENT_SAVE.header) CURRENT_SAVE.header = {};
-  CURRENT_SAVE.header.fname = document.getElementById("inputFname").value || "";
-  CURRENT_SAVE.header.lname = document.getElementById("inputLname").value || "";
-  CURRENT_SAVE.header.group_name = document.getElementById("inputGroupName").value || "";
-  CURRENT_SAVE.header.money = parseInt(document.getElementById("inputMoney").value) || 0;
-
-  // Ensure current active deck inputs are persisted
-  if (CURRENT_SAVE.party && CURRENT_SAVE.party[ACTIVE_MEMBER_INDEX]) {
-    const mem = CURRENT_SAVE.party[ACTIVE_MEMBER_INDEX];
-    mem.level = parseInt(document.getElementById("memberLevel").value) || 1;
-    mem.hp = parseInt(document.getElementById("memberHP").value) || 100;
-    mem.sp = parseInt(document.getElementById("memberSP").value) || 50;
-
-    if (!mem.persona) mem.persona = {};
-    mem.persona.persona_id = parseInt(document.getElementById("personaSelect").value) || 1;
-    mem.persona.level = parseInt(document.getElementById("personaLevel").value) || 1;
-    mem.persona.trait_id = parseInt(document.getElementById("personaTraitSelect").value) || 0;
-
-    const stats = [
-      parseInt(document.getElementById("stat_st").value) || 10,
-      parseInt(document.getElementById("stat_ma").value) || 10,
-      parseInt(document.getElementById("stat_en").value) || 10,
-      parseInt(document.getElementById("stat_ag").value) || 10,
-      parseInt(document.getElementById("stat_lu").value) || 10
-    ];
-    mem.persona.stats = stats;
-
-    const skills = [];
-    for (let i = 0; i < 8; i++) {
-      const el = document.getElementById(`skillSlot_${i}`);
-      skills.push(el ? parseInt(el.value) || 0 : 0);
-    }
-    mem.persona.skills = skills;
-  }
-
-  // Persist Active Inventory — S1 normalized payload (preferred) + legacy
-  // Minimal change-set vs load baseline: removals are EXPLICIT (0/false),
-  // untouched ids omitted (server merge-patch leaves them alone).
-  const normPayload = buildInventoryPayload();
-
-  // R1: review receipt before the irreversible write
-  const changeCount = Object.keys(normPayload.stacks).length + Object.keys(normPayload.owned_gear).length;
-  if (!skipReview && changeCount > 0) {
-    showPendingChangesModal(buildPendingChangesReceipt(normPayload), () => executeSavePayload(true));
-    return;
-  }
-  CURRENT_SAVE.inventory_normalized = normPayload;
-  // Legacy flat list also sent for backwards compat
-  CURRENT_SAVE.inventory = [];
-  let slotIdx = 0;
-  Object.entries(INVENTORY_ITEM_COUNTS).forEach(([idStr, qty]) => {
-    if (qty > 0) {
-      const id = parseInt(idStr);
-      const item = getItemById(id);
-      const cat = item ? item.category : "Consumable";
-      if (cat === "KeyItem" && !KEY_ITEM_UNLOCKED) return;
-      const q = isGearCategory(cat) ? 1 : parseInt(qty);
-      CURRENT_SAVE.inventory.push({ slot: slotIdx++, item_id: id, quantity: q });
-    }
-  });
-
-  // Attach modified Compendium registration state
-  if (COMPENDIUM_DATA) {
-    CURRENT_SAVE.compendium = COMPENDIUM_DATA;
-  }
-  if (UNLOCK_COMPENDIUM_PENDING) {
-    CURRENT_SAVE.unlock_compendium = true;
-  }
-
-  setStatus("Creating timestamped backup & re-signing save...");
-  try {
-    const headers = { "Content-Type": "application/json" };
-    if (CURRENT_SESSION_TOKEN) {
-      headers["X-Session-Token"] = CURRENT_SESSION_TOKEN;
-    }
-    const res = await fetch("/api/save", {
-      method: "POST",
-      headers: headers,
-      body: JSON.stringify(CURRENT_SAVE)
-    });
-    const result = await res.json();
-    if (res.status === 409 || result.conflict) {
-      showConflictModal(result.error || "Save conflict: File was modified externally or P5R is running.");
-      setStatus("Save conflict: External file change detected.");
-      return;
-    }
-    if (result.error) {
-      alert("Save Failed: " + result.error);
-      setStatus("Error: " + result.error);
-      return;
-    }
-    if (result.token) CURRENT_SESSION_TOKEN = result.token;
-
-    updateIntegrityBadge(result.integrity);
-    refreshBackups();
-    STAGED_DIRTY.clear(); refreshStagedBadge();
-    UNLOCK_COMPENDIUM_PENDING = false;
-    delete CURRENT_SAVE.unlock_compendium;
-    window.__INVENTORY_BASELINE = JSON.stringify(INVENTORY_ITEM_COUNTS);
-    // mirror/conflict will refresh on next load
-    if (result.notice) renderSameSaveNotice(result.notice);
-    if (result.download_data) {
-      // Trigger instant browser download for updated save file
-      const blob = new Blob([Uint8Array.from(atob(result.download_data), c => c.charCodeAt(0))], { type: "application/octet-stream" });
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = CURRENT_FILE_PATH.replace(/^Uploaded \((.*)\)$/, "$1") || "DATA.DAT";
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-
-      // Trigger automatic backup .ZIP download if returned
-      if (result.backup_zip_data) {
-        setTimeout(() => {
-          const zipBlob = new Blob([Uint8Array.from(atob(result.backup_zip_data), c => c.charCodeAt(0))], { type: "application/zip" });
-          const zipLink = document.createElement("a");
-          zipLink.href = URL.createObjectURL(zipBlob);
-          zipLink.download = result.backup_zip_name || "DATA_backup.zip";
-          document.body.appendChild(zipLink);
-          zipLink.click();
-          zipLink.remove();
-        }, 250);
-      }
-
-      setStatus(`✔ Changes re-signed & downloaded as ${a.download}! Safety backup: ${result.backup}`);
-      alert(`★ Save successful! Downloaded re-signed save (${a.download}) and automatic safety backup ZIP (${result.backup_zip_name || result.backup}).`);
-    } else {
-      setStatus(`✔ Changes re-signed & saved! Auto-backup created: ${result.backup}`);
-      alert(`★ Save successful! CRCs & AES integrity verified. Auto-backup created: ${result.backup}`);
-    }
-  } catch (err) {
-    console.error("Save error:", err);
-    setStatus("Failed to save changes.");
-  }
-}
-
-// Backups
-async function refreshBackups() {
-  try {
-    const res = await fetch("/api/backups");
-    const data = await res.json();
-    const select = document.getElementById("backupSelectDropdown");
-    select.innerHTML = "";
-    if (data.backups && data.backups.length > 0) {
-      data.backups.forEach((b) => {
-        const opt = document.createElement("option");
-        opt.value = b;
-        opt.textContent = ` ${b}`;
-        select.appendChild(opt);
-      });
-    } else {
-      select.innerHTML = `<option value="">-- No backups created yet --</option>`;
-    }
-  } catch (err) {
-    console.error("Backups error:", err);
-  }
-}
-
-async function restoreSelectedBackup() {
-  const bname = document.getElementById("backupSelectDropdown").value;
-  if (!bname) {
-    alert("Select a backup first.");
-    return;
-  }
-  if (!confirm(`Restore ${bname}? The current state will be backed up first.`)) return;
-
-  try {
-    const headers = { "Content-Type": "application/json" };
-    if (CURRENT_SESSION_TOKEN) {
-      headers["X-Session-Token"] = CURRENT_SESSION_TOKEN;
-    }
-    const res = await fetch("/api/restore", {
-      method: "POST",
-      headers: headers,
-      body: JSON.stringify({ backup_name: bname })
-    });
-    const data = await res.json();
-    if (res.status === 409 || data.conflict) {
-      showConflictModal(data.error || "Restore conflict: Target save was modified externally.");
-      return;
-    }
-    if (data.error) {
-      alert("Restore failed: " + data.error);
-      return;
-    }
-    alert(`Restored successfully! Prior state preserved in ${data.safety_backup}`);
-    loadSaveFile();
-  } catch (err) {
-    alert("Restore error: " + err);
-  }
-}
-
-// Navigation Stages (Snappy, Instant P5R Switching)
-function switchStage(stageId, btnEl) {
-  P5Audio.playSwitch();
-  document.querySelectorAll(".p5-nav-item").forEach((el) => el.classList.remove("active"));
-
-  // Stage accent theming (North Star law 4): body[data-stage] drives --stage-accent
-  document.body.dataset.stage = stageId;
-
-  const target = document.getElementById(`stage-${stageId}`);
-  const current = document.querySelector(".p5-stage-view.active");
-
-  if (current && current !== target) {
-    current.classList.add("stage-exit");
-    setTimeout(() => current.classList.remove("active", "stage-exit"), 170);
-  }
-
-  if (target) {
-    target.classList.remove("stage-exit");
-    target.classList.remove("active");
-    void target.offsetWidth; /* restart enter animation */
-    target.classList.add("active");
-  }
-
-  if (btnEl) {
-    btnEl.classList.add("active");
-  } else {
-    const defaultBtn = document.querySelector(`.p5-nav-item[onclick*="'${stageId}'"]`);
-    if (defaultBtn) defaultBtn.classList.add("active");
-  }
-
-  if (stageId === "inventory") {
-    renderUnifiedItemList();
-  } else if (stageId === "confidants") {
-    renderConfidants();
-  } else if (stageId === "compendium") {
-    renderCompendium();
-  }
-}
-function updateIntegrityBadge(rep) {
-  const pill = document.getElementById("sidebarHealthPill");
-  const text = document.getElementById("sidebarHealthText");
-  if (!rep) return;
-
-  if (rep.ok) {
-    pill.className = "status-pill ok";
-    text.textContent = "✔ AES + CRC SIGNED & VERIFIED";
-  } else {
-    pill.className = "status-pill";
-    text.textContent = "✘ INTEGRITY MISMATCH";
-  }
-}
-
-function setStatus(msg) {
-  const el = document.getElementById("bottomStatus");
-  if (el) el.textContent = msg;
-}
-
-// =========================================================================
-// PHASE D & E: P5R NATIVE REDESIGN, INSPECTOR, COMPARATOR & TRANSFER CONTROLLER
-// =========================================================================
-
-let COMPARE_TARGET_PATH = "";
-
-function toggleReducedMotion() {
-  REDUCED_MOTION_ENABLED = !REDUCED_MOTION_ENABLED;
-  document.body.classList.toggle("reduced-motion", REDUCED_MOTION_ENABLED);
-  const btn = document.getElementById("motionToggleBtn");
-  if (btn) {
-    btn.innerHTML = `<span>⚡ FX: ${REDUCED_MOTION_ENABLED ? 'OFF' : 'ON'}</span>`;
-  }
-}
-
-function openInspectorModal() {
-  P5Audio.playSwitch();
-  const m = document.getElementById("inspectorModal");
-  if (m) m.classList.add("open");
-  refreshInspector();
-}
-
-function closeInspectorModal(e) {
-  if (e && e.target && !e.target.classList.contains("p5-modal-backdrop") && !e.target.closest("button")) return;
-  const m = document.getElementById("inspectorModal");
-  if (m) m.classList.remove("open");
-}
-
-function openCompareModal() {
-  P5Audio.playSwitch();
-  const m = document.getElementById("compareModal");
-  if (m) m.classList.add("open");
-  populateCompareDropdown();
-}
-
-function closeCompareModal(e) {
-  if (e && e.target && !e.target.classList.contains("p5-modal-backdrop") && !e.target.closest("button")) return;
-  const m = document.getElementById("compareModal");
-  if (m) m.classList.remove("open");
-}
-
-function openStagedReviewModal() {
-  P5Audio.playSwitch();
-  const m = document.getElementById("stagedReviewModal");
-  if (m) m.classList.add("open");
-  renderStagedReviewTable();
-}
-
-function closeStagedReviewModal(e) {
-  if (e && e.target && !e.target.classList.contains("p5-modal-backdrop") && !e.target.closest("button")) return;
-  const m = document.getElementById("stagedReviewModal");
-  if (m) m.classList.remove("open");
-}
-
-function showConflictModal(msg) {
-  P5Audio.playMax();
-  const m = document.getElementById("conflictModal");
-  const msgEl = document.getElementById("conflictModalMessage");
-  if (msgEl) msgEl.textContent = msg;
-  if (m) m.classList.add("open");
-}
-
-function closeConflictModal(e) {
-  if (e && e.target && !e.target.classList.contains("p5-modal-backdrop") && !e.target.closest("button")) return;
-  const m = document.getElementById("conflictModal");
-  if (m) m.classList.remove("open");
-}
-
-function closeAnyOpenModal() {
-  closeFaqModal();
-  closePortraitModal();
-  closeSafetyModal();
-  closeInvContextMenu();
-  closeAddItemModal();
-  closeInspectorModal();
-  closeCompareModal();
-  closeStagedReviewModal();
-  closeConflictModal();
-}
-
-// Global Keyboard Navigation
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") {
-    closeAnyOpenModal();
-    return;
-  }
-  const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : "";
-  if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA" || e.target.isContentEditable) {
-    return;
-  }
-  const stageMap = {
-    "1": "daily_life",
-    "2": "velvet_room",
-    "3": "confidants",
-    "4": "inventory",
-    "5": "compendium",
-    "6": "god_presets",
-    "7": "rescue_vault"
-  };
-  if (stageMap[e.key]) {
-    switchStage(stageMap[e.key]);
-  }
-});
-
-// Save Inspector Diagnostics Runner
-async function refreshInspector() {
-  const container = document.getElementById("inspectorContent");
-  if (!container) return;
-  container.innerHTML = `<div style="text-align:center; padding:30px; color:#888;">Scanning binary save structure...</div>`;
-
-  try {
-    const headers = {};
-    if (CURRENT_SESSION_TOKEN) headers["X-Session-Token"] = CURRENT_SESSION_TOKEN;
-    const res = await fetch("/api/inspect", { headers });
-    const insp = await res.json();
-    if (insp.error) {
-      container.innerHTML = `<div class="audit-card" style="border-left-color:#FF5E5B;">
-        <strong style="color:#FF5E5B;">INSPECTOR NOTICE:</strong> ${escapeHtml(insp.error)}
-      </div>`;
-      return;
-    }
-
-    const isClean = (insp.integrity_grade === "CLEAN" || insp.status === "valid");
-    const statusBadge = isClean 
-      ? `<span class="badge-valid">INTEGRITY: GRADE A (CLEAN &amp; VERIFIED)</span>`
-      : `<span class="badge-degraded">INTEGRITY: DEGRADED</span>`;
-
-    const procAlert = insp.process_status?.p5r_running
-      ? `<div class="audit-card" style="border-left-color:#FF5E5B; margin-bottom:12px;">
-          <strong style="color:#FF5E5B;">⚠️ P5R.exe IS CURRENTLY RUNNING!</strong> Close the game before writing changes to avoid memory overwrites.
-         </div>`
-      : `<div class="audit-card" style="border-left-color:var(--p5-green); margin-bottom:12px;">
-          <strong style="color:var(--p5-yellow);">✔ GAME PROCESS CLOSED:</strong> Environment is safe for atomic disk replacement.
-         </div>`;
-
-    const containerInfo = insp.container || {};
-    const quick = insp.quick_info || {};
-    const mirror = insp.compendium_mirror || {};
-    const prog = insp.progression || {};
-
-    container.innerHTML = `
-      ${procAlert}
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-        ${statusBadge}
-        <span style="font-size:12px; font-family:monospace; color:#888;">${escapeHtml(insp.file_path || "Active Session")}</span>
-      </div>
-
-      <div class="grid-2" style="gap:14px; margin-bottom:14px;">
-        <div class="audit-card">
-          <div style="font-family:var(--font-p5); font-size:16px; color:var(--p5-yellow); margin-bottom:6px;">FILE &amp; CONTAINER</div>
-          <div style="font-size:12px; line-height:1.6; color:#DDD;">
-            <strong>Size:</strong> ${(insp.file_size || 0).toLocaleString()} bytes<br>
-            <strong>Protagonist:</strong> ${escapeHtml(quick.protagonist_name || "—")}<br>
-            <strong>Group Name:</strong> ${escapeHtml(quick.group_name || "—")}<br>
-            <strong>Date / Calendar:</strong> ${escapeHtml(quick.day || "—")}<br>
-            <strong>Current Yen:</strong> ¥${(quick.money || 0).toLocaleString()}
-          </div>
-        </div>
-
-        <div class="audit-card">
-          <div style="font-family:var(--font-p5); font-size:16px; color:var(--p5-yellow); margin-bottom:6px;">CRYPTOGRAPHIC CHECKSUMS</div>
-          <div style="font-size:12px; line-height:1.6; color:#DDD;">
-            <strong>Header CRC32:</strong> ${containerInfo.file_crc_ok ? '<span style="color:var(--p5-yellow);">MATCH ✔</span>' : '<span style="color:#FF5E5B;">MISMATCH ✘</span>'} (${containerInfo.file_crc || '0x0'})<br>
-            <strong>Payload CRC32:</strong> ${containerInfo.data_crc_ok ? '<span style="color:var(--p5-yellow);">MATCH ✔</span>' : '<span style="color:#FF5E5B;">MISMATCH ✘</span>'} (${containerInfo.data_crc || '0x0'})<br>
-            <strong>Compendium Mask:</strong> ${mirror.in_sync ? '<span style="color:var(--p5-yellow);">MIRROR IN SYNC ✔</span>' : '<span style="color:#FF5E5B;">DIVERGENCE ✘</span>'}<br>
-            <strong>Registered Personas:</strong> ${mirror.primary_registered_count || 0} / 224 live bits<br>
-            <strong>Stock Personas:</strong> ${prog.personas_in_stock || 0} active slots
-          </div>
-        </div>
-      </div>
-    `;
-  } catch (err) {
-    container.innerHTML = `<div style="color:#FF5E5B; padding:20px;">Failed to fetch inspection report: ${escapeHtml(err)}</div>`;
-  }
-}
-
-// Side-by-Side Save Comparison & Semantic Transfer
-async function populateCompareDropdown() {
-  const select = document.getElementById("compareTargetSelect");
-  if (!select) return;
-  try {
-    const res = await fetch("/api/discovery");
-    const data = await res.json();
-    select.innerHTML = `<option value="">-- Select Target Save to Compare --</option>`;
-    if (data.saves && data.saves.length > 0) {
-      data.saves.forEach(s => {
-        const opt = document.createElement("option");
-        opt.value = s.path;
-        opt.textContent = `📁 ${s.name} (${s.date || 'Save'})`;
-        select.appendChild(opt);
-      });
-    }
-  } catch (err) {
-    console.error("Discovery error:", err);
-  }
-}
-
-function onCompareFileSelected(event) {
-  const file = event.target.files?.[0];
-  if (!file) return;
-  const select = document.getElementById("compareTargetSelect");
-  const opt = document.createElement("option");
-  opt.value = file.name;
-  opt.textContent = `📁 ${file.name} (Browse)`;
-  select.prepend(opt);
-  select.value = file.name;
-  COMPARE_TARGET_PATH = file.name;
-}
-
-async function runComparison() {
-  const select = document.getElementById("compareTargetSelect");
-  const targetPath = select?.value || COMPARE_TARGET_PATH;
-  if (!targetPath) {
-    alert("Please select or browse a comparison target save.");
-    return;
-  }
-  COMPARE_TARGET_PATH = targetPath;
-  const container = document.getElementById("compareContent");
-  container.innerHTML = `<div style="text-align:center; padding:30px; color:#888;">Comparing saves side-by-side...</div>`;
-
-  try {
-    const headers = { "Content-Type": "application/json" };
-    if (CURRENT_SESSION_TOKEN) headers["X-Session-Token"] = CURRENT_SESSION_TOKEN;
-    const res = await fetch("/api/compare", {
-      method: "POST",
-      headers: headers,
-      body: JSON.stringify({ target_path: targetPath })
-    });
-    const cmp = await res.json();
-    if (cmp.error) {
-      container.innerHTML = `<div class="audit-card" style="border-left-color:#FF5E5B;">
-        <strong style="color:#FF5E5B;">COMPARISON ERROR:</strong> ${escapeHtml(cmp.error)}
-      </div>`;
-      return;
-    }
-
-    const meta = cmp.metadata_diff || {};
-    const bdiff = cmp.binary_diff || {};
-    const comp = cmp.compendium_diff || {};
-    const social = cmp.social_stats_diff || {};
-    const confidants = cmp.confidants_diff || {};
-    const inv = cmp.inventory_diff || {};
-
-    const diffRow = (label, v1, v2, forceDiff = false) => {
-      const isDiff = forceDiff || (v1 !== undefined && v2 !== undefined && JSON.stringify(v1) !== JSON.stringify(v2));
-      return `<tr>
-        <td style="font-weight:700; color:#DDD;">${escapeHtml(label)}</td>
-        <td>${escapeHtml(String(v1 !== undefined ? v1 : 'Matches Target'))}</td>
-        <td style="${isDiff ? 'color:var(--p5-yellow); font-weight:800;' : ''}">${escapeHtml(String(v2 !== undefined ? v2 : 'Identical'))} ${isDiff ? '★' : ''}</td>
-      </tr>`;
-    };
-
-    let rowsHtml = "";
-    if (meta.name) rowsHtml += diffRow("Protagonist Name", meta.name.a, meta.name.b, true);
-    if (meta.group_name) rowsHtml += diffRow("Phantom Thief Group", meta.group_name.a, meta.group_name.b, true);
-    if (meta.money) rowsHtml += diffRow("Yen Balance", `¥${(meta.money.a || 0).toLocaleString()}`, `¥${(meta.money.b || 0).toLocaleString()}`, true);
-    if (meta.day) rowsHtml += diffRow("Calendar Date", meta.day.a, meta.day.b, true);
-    if (meta.level) rowsHtml += diffRow("Level", meta.level.a, meta.level.b, true);
-
-    Object.entries(social).forEach(([stat, val]) => {
-      rowsHtml += diffRow(`Social: ${stat}`, `Rank ${val.a}`, `Rank ${val.b}`, true);
-    });
-
-    Object.entries(confidants).slice(0, 4).forEach(([arc, val]) => {
-      rowsHtml += diffRow(`Confidant: ${arc}`, `Rank ${val.rank_a}`, `Rank ${val.rank_b}`, true);
-    });
-
-    if (comp.count_a !== undefined) {
-      rowsHtml += diffRow("Compendium Unlocked", `${comp.count_a} personas`, `${comp.count_b} personas`, comp.count_a !== comp.count_b);
-    }
-
-    const changedItemCount = Object.keys(inv).length;
-    if (changedItemCount > 0) {
-      rowsHtml += diffRow("Inventory Carried Items", "Baseline Stacks", `${changedItemCount} items divergent`, true);
-    }
-
-    rowsHtml += diffRow("Binary Differences", "Baseline Container", `${bdiff.total_changed_bytes || 0} bytes divergent (${(bdiff.regions || []).join(', ') || 'Exact Bitwise Match'})`, (bdiff.total_changed_bytes || 0) > 0);
-
-    if (!rowsHtml) {
-      rowsHtml = `<tr><td colspan="3" style="text-align:center; padding:15px; color:var(--p5-yellow);">★ SAVES ARE BITWISE IDENTICAL — NO DELTAS DETECTED</td></tr>`;
-    }
-
-    container.innerHTML = `
-      <table class="p5-table">
-        <thead>
-          <tr>
-            <th style="width:28%;">FIELD / STAT</th>
-            <th style="width:36%;">ACTIVE LOADED SAVE</th>
-            <th style="width:36%;">COMPARISON DONOR SAVE</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${rowsHtml}
-        </tbody>
-      </table>
-    `;
-
-    const transferCtrl = document.getElementById("transferControls");
-    if (transferCtrl) transferCtrl.style.display = "flex";
-  } catch (err) {
-    container.innerHTML = `<div style="color:#FF5E5B; padding:20px;">Comparison failed: ${escapeHtml(err)}</div>`;
-  }
-}
-
-async function executeSemanticTransfer() {
-  if (!COMPARE_TARGET_PATH) {
-    alert("No comparison target save active.");
-    return;
-  }
-  const opts = {
-    money: !!document.getElementById("transferMoneyCheck")?.checked,
-    social_stats: !!document.getElementById("transferStatsCheck")?.checked,
-    compendium: !!document.getElementById("transferCompendiumCheck")?.checked,
-    inventory: !!document.getElementById("transferInventoryCheck")?.checked
-  };
-
-  if (!opts.money && !opts.social_stats && !opts.compendium && !opts.inventory) {
-    alert("Please check at least one module to transfer.");
-    return;
-  }
-
-  try {
-    const headers = { "Content-Type": "application/json" };
-    if (CURRENT_SESSION_TOKEN) headers["X-Session-Token"] = CURRENT_SESSION_TOKEN;
-    
-    // Step 1: Request authoritative server-side transfer preview & token
-    const previewRes = await fetch("/api/transfer", {
-      method: "POST",
-      headers: headers,
-      body: JSON.stringify({
-        action: "preview",
-        source_path: COMPARE_TARGET_PATH,
-        transfer_options: opts
-      })
-    });
-    const previewData = await previewRes.json();
-    if (previewData.error) {
-      alert("Transfer preview failed: " + previewData.error);
-      return;
-    }
-
-    const transferToken = previewData.transfer_token;
-    let confirmMsg = "CONFIRM DATA TRANSFER:\n";
-    if (previewData.warnings && previewData.warnings.length) {
-      confirmMsg += "WARNINGS:\n- " + previewData.warnings.join("\n- ") + "\n\n";
-    }
-    confirmMsg += `Transfer ${previewData.preview_diff ? previewData.preview_diff.length : 0} validated modules into the current active save?`;
-    if (!confirm(confirmMsg)) return;
-
-    // Step 2: Explicit confirmation with bound transfer token
-    const commitRes = await fetch("/api/transfer", {
-      method: "POST",
-      headers: headers,
-      body: JSON.stringify({
-        action: "confirm",
-        source_path: COMPARE_TARGET_PATH,
-        transfer_token: transferToken
-      })
-    });
-    const commitData = await commitRes.json();
-    if (commitData.error) {
-      alert("Transfer commit failed: " + commitData.error);
-      return;
-    }
-    alert("Transfer successful! Changes committed to disk.");
-    closeCompareModal();
-    if (CURRENT_FILE_PATH) loadSaveFile();
-  } catch (err) {
-    alert("Transfer error: " + err);
-  }
-}
-
-// Staged Changes Review Table Renderer
-async function renderStagedReviewTable() {
-  const container = document.getElementById("stagedTableContainer");
-  if (!container) return;
-  container.innerHTML = `<div style="text-align:center; padding:20px; color:#888;">Auditing staged modifications...</div>`;
-
-  try {
-    const headers = {};
-    if (CURRENT_SESSION_TOKEN) headers["X-Session-Token"] = CURRENT_SESSION_TOKEN;
-    const res = await fetch("/api/stage", { headers });
-    const data = await res.json();
-    const staged = data.staged_changes || [];
-
-    if (staged.length === 0) {
-      const normPayload = buildInventoryPayload();
-      const changeCount = Object.keys(normPayload.stacks).length + Object.keys(normPayload.owned_gear).length;
-      if (changeCount === 0 && !UNLOCK_COMPENDIUM_PENDING) {
-        container.innerHTML = `<div class="audit-card" style="text-align:center; padding:25px;">
-          <strong style="color:var(--p5-yellow);">NO CHANGES STAGED</strong><br>
-          <span style="font-size:12px; color:#888;">Active memory matches the on-disk save baseline.</span>
-        </div>`;
-        return;
-      }
-    }
-
-    let rowsHtml = "";
-    staged.forEach(ch => {
-      rowsHtml += `<tr>
-        <td style="font-weight:700; color:var(--p5-yellow);">${escapeHtml(ch.category)}</td>
-        <td>${escapeHtml(ch.field)}</td>
-        <td class="delta-old">${escapeHtml(JSON.stringify(ch.old_value))}</td>
-        <td class="delta-new">${escapeHtml(JSON.stringify(ch.new_value))}</td>
-      </tr>`;
-    });
-
-    if (UNLOCK_COMPENDIUM_PENDING) {
-      rowsHtml += `<tr>
-        <td style="font-weight:700; color:var(--p5-yellow);">Compendium</td>
-        <td>100% Full Unlock</td>
-        <td class="delta-old">Partial</td>
-        <td class="delta-new">All 224 Live Bits Armed ★</td>
-      </tr>`;
-    }
-
-    container.innerHTML = `
-      <table class="p5-table">
-        <thead>
-          <tr>
-            <th>CATEGORY</th>
-            <th>FIELD / ITEM</th>
-            <th>BASELINE VALUE</th>
-            <th>STAGED CANDIDATE</th>
-          </tr>
-        </thead>
-        <tbody>
-          ${rowsHtml}
-        </tbody>
-      </table>
-    `;
-  } catch (err) {
-    container.innerHTML = `<div style="color:#FF5E5B; padding:15px;">Failed to load staged changes: ${escapeHtml(err)}</div>`;
-  }
 }
 

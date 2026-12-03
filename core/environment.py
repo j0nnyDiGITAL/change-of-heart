@@ -136,39 +136,65 @@ def create_memory_backup_zip(raw_bytes: bytes, filename: str = "DATA.DAT") -> by
     return bio.getvalue()
 
 
-def create_timestamped_backup(save_file: Path, backup_dir: Optional[Path] = None) -> Path:
+def _write_verified_zip_atomic(zip_path: Path, arcname: str, payload: bytes) -> None:
+    """Write a backup ZIP via temp file + fsync + verify + exclusive move (never clobbers)."""
+    tmp_path = zip_path.parent / f".{zip_path.name}.{os.getpid()}.tmp"
+    try:
+        with zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr(arcname, payload)
+        # Verify the written ZIP is readable and matches payload
+        with zipfile.ZipFile(tmp_path, "r") as zf_check:
+            extracted = zf_check.read(arcname)
+            if extracted != payload:
+                raise IOError(f"Backup ZIP verification failed for {zip_path.name}")
+        if zip_path.exists():
+            raise FileExistsError(f"Backup target already exists: {zip_path}")
+        os.replace(tmp_path, zip_path)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
+def create_timestamped_backup(
+    save_file: Path,
+    backup_dir: Optional[Path] = None,
+    source_bytes: Optional[bytes] = None,
+) -> Path:
     """
-    Creates an automatic timestamped ZIP backup of the target save file.
-    Also permanently creates and protects an immutable '<stem>_initial_original.zip'
-    the very first time a save is ever touched, so the pristine baseline is never lost.
-    Returns path to created backup ZIP.
+    Creates an automatic timestamped ZIP backup of the target save file from
+    validated source_bytes (or reading save_file if source_bytes is None).
+    Also creates '<stem>_initial_original.zip' the very first time without clobbering.
+    Verifies every created ZIP before returning.
     """
     if backup_dir is None:
         backup_dir = save_file.parent / "backups"
 
     backup_dir.mkdir(parents=True, exist_ok=True)
+    payload = source_bytes if source_bytes is not None else save_file.read_bytes()
 
     # 1. Immutable Pristine Initial Baseline (Never overwritten once created)
     initial_zip = backup_dir / f"{save_file.stem}_initial_original.zip"
-    if not initial_zip.exists() and save_file.exists():
+    if not initial_zip.exists():
         try:
-            with zipfile.ZipFile(initial_zip, "w", zipfile.ZIP_DEFLATED) as izip:
-                izip.write(save_file, arcname=save_file.name)
-        except Exception:
+            _write_verified_zip_atomic(initial_zip, save_file.name, payload)
+        except FileExistsError:
             pass
 
-    # 2. Timestamped Incremental Backup
+    # 2. Timestamped Incremental Backup (never clobbers earlier backups)
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    zip_path = backup_dir / f"{save_file.stem}_backup_{timestamp}.zip"
-    counter = 1
-    while zip_path.exists():
-        zip_path = backup_dir / f"{save_file.stem}_backup_{timestamp}_{counter}.zip"
-        counter += 1
-
-    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
-        zipf.write(save_file, arcname=save_file.name)
-
-    return zip_path
+    for counter in range(0, 1000):
+        suffix = f"_{counter}" if counter > 0 else ""
+        zip_path = backup_dir / f"{save_file.stem}_backup_{timestamp}{suffix}.zip"
+        if not zip_path.exists():
+            try:
+                _write_verified_zip_atomic(zip_path, save_file.name, payload)
+                return zip_path
+            except FileExistsError:
+                continue
+    raise IOError(f"Could not allocate unique backup filename in {backup_dir}")
 
 
 def list_backups(save_file: Path, backup_dir: Optional[Path] = None) -> List[Path]:
@@ -198,6 +224,6 @@ def restore_backup(save_file: Path, backup_zip: Path) -> Path:
     pre-restore backup.
     """
     from .atomic_writer import atomic_restore_backup
-    res = atomic_restore_backup(target_path=save_file, backup_zip=backup_zip, strict_verification=False)
+    res = atomic_restore_backup(target_path=save_file, backup_zip=backup_zip, strict_verification=True)
     backup_path = res.get("backup_path")
     return Path(backup_path) if backup_path else (save_file.parent / "backups" / "pre_restore_backup.zip")

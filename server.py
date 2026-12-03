@@ -51,8 +51,10 @@ from core.atomic_writer import (
     atomic_restore_backup,
     ConcurrencyConflictError,
     SaveValidationError,
+    UnsupportedFormatError,
     compute_sha256,
 )
+from core.crypto import MAX_SAVE_FILE_BYTES, decode_bounded_base64, read_bounded_file
 from core.inspector import inspect_save, compare_saves
 
 PORT = 3000
@@ -501,37 +503,6 @@ class P5RWebHandler(SimpleHTTPRequestHandler):
             with open(template_path, "rb") as f:
                 self.wfile.write(f.read())
             return
-        elif parsed.path == "/game" or parsed.path == "/game/":
-            self.send_response(200)
-            self.send_header("Content-type", "text/html; charset=utf-8")
-            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
-            self.end_headers()
-            game_index = PROJECT_ROOT / "p5r-game-client" / "index.html"
-            with open(game_index, "rb") as f:
-                self.wfile.write(f.read())
-            return
-        elif parsed.path.startswith("/game/"):
-            rel_file = parsed.path[len("/game/"):]
-            game_dir = PROJECT_ROOT / "p5r-game-client"
-            game_file = (game_dir / rel_file).resolve()
-            try:
-                game_file.relative_to(game_dir.resolve())
-            except ValueError:
-                self.send_json(400, {"error": "Invalid game asset path."})
-                return
-            if game_file.exists() and game_file.is_file():
-                self.send_response(200)
-                if rel_file.endswith(".css"):
-                    self.send_header("Content-type", "text/css; charset=utf-8")
-                elif rel_file.endswith(".js"):
-                    self.send_header("Content-type", "application/javascript; charset=utf-8")
-                else:
-                    self.send_header("Content-type", "application/octet-stream")
-                self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
-                self.end_headers()
-                with open(game_file, "rb") as f:
-                    self.wfile.write(f.read())
-                return
         elif parsed.path == "/api/ui-heartbeat":
             global LAST_UI_HEARTBEAT
             LAST_UI_HEARTBEAT = time.time()
@@ -548,10 +519,11 @@ class P5RWebHandler(SimpleHTTPRequestHandler):
             self.send_json(200, {"build": BUILD_ID})
             return
         elif parsed.path == "/api/state":
-            session = SESSION_MANAGER.get_session()
+            token = self.headers.get("X-Session-Token")
+            session = SESSION_MANAGER.get_session_by_token(token) if token else None
             self.send_json(200, {
                 "pid": os.getpid(),
-                "save": (session.file_path if session else CURRENT_FILE_PATH) or "",
+                "save": session.file_path if session else "",
                 "session_id": session.session_id if session else None,
                 "revision": session.revision if session else None,
             })
@@ -559,14 +531,11 @@ class P5RWebHandler(SimpleHTTPRequestHandler):
         elif parsed.path == "/api/inspect":
             token = self.headers.get("X-Session-Token")
             session = SESSION_MANAGER.get_session_by_token(token) if token else None
-            if session:
-                report = inspect_save(session.editor, file_path=session.file_path)
-                self.send_json(200, report)
-            elif CURRENT_FILE_PATH and os.path.exists(CURRENT_FILE_PATH):
-                report = inspect_save(Path(CURRENT_FILE_PATH))
-                self.send_json(200, report)
-            else:
-                self.send_json(400, {"error": "No save file loaded to inspect."})
+            if not session:
+                self.send_json(401, {"error": "Authentication failed: Valid session capability token required."})
+                return
+            report = inspect_save(session.editor, file_path=session.file_path)
+            self.send_json(200, report)
             return
         elif parsed.path == "/api/stage":
             token = self.headers.get("X-Session-Token")
@@ -604,12 +573,15 @@ class P5RWebHandler(SimpleHTTPRequestHandler):
             self.send_json(200, {"discovered_dirs": [str(d) for d in dirs], "saves": saves})
             return
         elif parsed.path == "/api/backups":
-            session = SESSION_MANAGER.get_session()
-            active_path = (session.file_path if session else CURRENT_FILE_PATH)
-            if not active_path or not os.path.exists(active_path):
+            token = self.headers.get("X-Session-Token")
+            session = SESSION_MANAGER.get_session_by_token(token) if token else None
+            if not session:
+                self.send_json(401, {"error": "Authentication failed: Valid session capability token required."})
+                return
+            if session.is_uploaded or not session.file_path or not os.path.exists(session.file_path):
                 self.send_json(200, {"backups": []})
                 return
-            backups = [p.name for p in list_backups(Path(active_path))]
+            backups = [p.name for p in list_backups(Path(session.file_path))]
             self.send_json(200, {"backups": backups})
             return
 
@@ -642,59 +614,46 @@ class P5RWebHandler(SimpleHTTPRequestHandler):
         parsed = urlparse(self.path)
 
         if parsed.path == "/api/load":
-            path_str = data.get("path", "").strip()
+            path_str = data.get("path", "").strip() if isinstance(data, dict) else ""
             if not path_str:
                 self.send_json(400, {"error": "Save file path is required."})
                 return
             p = Path(path_str).resolve()
-            if not p.is_file():
-                self.send_json(400, {"error": "Save file not found."})
-                return
-            if p.stat().st_size > 5 * 1024 * 1024:
-                self.send_json(400, {"error": "Save file exceeds 5MB limit."})
-                return
             try:
-                raw = p.read_bytes()
-                verify_save_bytes(raw, strict_crc=True)
-                session = SESSION_MANAGER.create_session(raw, file_path=str(p), is_uploaded=False)
-                CURRENT_EDITOR = session.editor
-                CURRENT_FILE_PATH = session.file_path
-                CURRENT_ORIGINAL_BYTES = session.baseline_bytes
-                instances.update_save(CURRENT_FILE_PATH)
-                resp = _build_loaded_save_payload(session.editor, CURRENT_FILE_PATH)
-                resp["session_id"] = session.session_id
-                resp["token"] = session.capability_token
-                resp["revision"] = session.revision
-                resp["baseline_sha256"] = session.baseline_sha256
-                self.send_json(200, resp)
+                raw = read_bounded_file(p, MAX_SAVE_FILE_BYTES)
+                self._finish_load_session(raw, file_path=str(p), is_uploaded=False)
+            except FileNotFoundError:
+                self.send_json(400, {"error": "Save file not found."})
+            except UnsupportedFormatError as ufe:
+                self.send_json(400, {"error": str(ufe), "unsupported_format": True, "corrupt": False})
+            except (SaveValidationError, ValueError) as ve:
+                self.send_json(400, {"error": f"Invalid or corrupt save: {ve}", "corrupt": True})
             except Exception as e:
-                self.send_json(400, {"error": f"Failed to load save: {str(e)}", "corrupt": True})
+                self.send_json(500, {"error": f"Internal error loading save: {e}", "internal_error": True})
 
         elif parsed.path == "/api/load-upload":
-            raw_b64 = data.get("data", "")
-            filename = data.get("filename", "DATA.DAT")
+            raw_b64 = data.get("data", "") if isinstance(data, dict) else ""
+            filename = data.get("filename", "DATA.DAT") if isinstance(data, dict) else "DATA.DAT"
             if not raw_b64:
                 self.send_json(400, {"error": "No file content uploaded."})
                 return
             try:
-                raw_bytes = base64.b64decode(raw_b64)
-                if len(raw_bytes) > 5 * 1024 * 1024:
-                    self.send_json(400, {"error": "Uploaded save exceeds 5MB limit."})
-                    return
-                verify_save_bytes(raw_bytes, strict_crc=True)
-                session = SESSION_MANAGER.create_session(raw_bytes, file_path=f"Uploaded ({filename})", is_uploaded=True)
-                CURRENT_EDITOR = session.editor
-                CURRENT_FILE_PATH = session.file_path
-                CURRENT_ORIGINAL_BYTES = session.baseline_bytes
-                instances.update_save(CURRENT_FILE_PATH)
-                resp = _build_loaded_save_payload(session.editor, CURRENT_FILE_PATH)
-                resp["session_id"] = session.session_id
-                resp["token"] = session.capability_token
-                resp["revision"] = session.revision
-                resp["baseline_sha256"] = session.baseline_sha256
-                self.send_json(200, resp)
+                raw_bytes = decode_bounded_base64(raw_b64, MAX_SAVE_FILE_BYTES)
+                self._finish_load_session(raw_bytes, file_path=f"Uploaded ({filename})", is_uploaded=True)
+            except UnsupportedFormatError as ufe:
+                self.send_json(400, {"error": str(ufe), "unsupported_format": True, "corrupt": False})
+            except (SaveValidationError, ValueError) as ve:
+                self.send_json(400, {"error": f"Invalid or corrupt uploaded save: {ve}", "corrupt": True})
             except Exception as e:
-                self.send_json(400, {"error": f"Failed to load uploaded save: {str(e)}", "corrupt": True})
+                self.send_json(500, {"error": f"Internal error loading uploaded save: {e}", "internal_error": True})
+
+        elif parsed.path == "/api/session/revoke":
+            if not token:
+                self.send_json(401, {"error": "Authentication failed: Valid session capability token required."})
+                return
+            revoked = SESSION_MANAGER.revoke_token(token)
+            self.send_json(200, {"status": "revoked" if revoked else "not_found"})
+            return
 
         elif parsed.path == "/api/save":
             session = SESSION_MANAGER.get_session_by_token(token) if token else None
@@ -702,22 +661,45 @@ class P5RWebHandler(SimpleHTTPRequestHandler):
                 self.send_json(401, {"error": "Authentication failed: Valid session capability token required."})
                 return
 
-            p5r_run, _ = check_running_processes()
-            if p5r_run:
-                self.send_json(409, {"error": "P5R.exe is currently running! Please close the game before saving."})
+            payload = data if isinstance(data, dict) else {}
+            mode = payload.get("mode", "copy")
+            if mode not in ("copy", "in_place"):
+                self.send_json(400, {"error": f"Invalid save mode: {mode!r} (expected 'copy' or 'in_place')."})
+                return
+            if mode == "in_place" and session.is_uploaded:
+                self.send_json(400, {"error": "In-place save is not available for uploaded saves; use Save a Copy."})
                 return
 
+            unreviewed_keys = {
+                "header", "social_stats", "confidants", "party", "joker_stock",
+                "inventory", "inventory_normalized", "compendium", "unlock_compendium",
+            }
+            stage_token = payload.get("stage_token")
+            if not stage_token and any(k in payload for k in unreviewed_keys):
+                self.send_json(400, {
+                    "error": "Direct unreviewed snapshot save is disabled. Stage typed edits and confirm review via /api/stage first."
+                })
+                return
+
+            if mode == "in_place":
+                p5r_run, _ = check_running_processes()
+                if p5r_run:
+                    self.send_json(409, {"error": "P5R.exe is currently running! Please close the game before saving."})
+                    return
+
             try:
-                # Session handles transaction commit, including data.get("unlock_compendium") -> unlock_compendium_100()
-                stage_token = data.get("stage_token") if isinstance(data, dict) else None
-                commit_res = session.commit_transaction(data, stage_token=stage_token, strict_verification=True)
+                commit_res = session.commit_transaction(
+                    data=None,
+                    stage_token=stage_token,
+                    strict_verification=True,
+                    mode=mode,
+                )
                 CURRENT_EDITOR = session.editor
                 CURRENT_ORIGINAL_BYTES = session.baseline_bytes
-                _conflicts = instances.find_conflicts(session.file_path)
-                if _conflicts:
-                    commit_res["notice"] = (
-                        "This save is also open in another window."
-                    )
+                if mode == "in_place" and session.file_path:
+                    _conflicts = instances.find_conflicts(session.file_path)
+                    if _conflicts:
+                        commit_res["notice"] = "This save is also open in another window."
                 self.send_json(200, commit_res)
             except ConcurrencyConflictError as ce:
                 self.send_json(409, {"error": str(ce), "conflict": True})
@@ -729,35 +711,21 @@ class P5RWebHandler(SimpleHTTPRequestHandler):
         elif parsed.path == "/api/restore":
             backup_name = data.get("backup_name", "") if isinstance(data, dict) else ""
             session = SESSION_MANAGER.get_session_by_token(token) if token else None
-            if not session or not session.file_path or not backup_name:
-                self.send_json(401 if not session else 400, {"error": "Missing valid session token or backup parameter."})
+            if not session:
+                self.send_json(401, {"error": "Authentication failed: Valid session capability token required."})
                 return
-            if not re.fullmatch(r"[A-Za-z0-9_.\-]+", backup_name):
-                self.send_json(400, {"error": "Invalid backup name."})
+            if not backup_name:
+                self.send_json(400, {"error": "Backup parameter is required."})
                 return
             try:
-                p = Path(session.file_path).resolve()
-                backups_dir = (p.parent / "backups").resolve()
-                backup_zip = (backups_dir / backup_name).resolve()
-                if backup_zip.parent != backups_dir:
-                    self.send_json(400, {"error": "Path traversal attempt detected."})
-                    return
-                restore_res = atomic_restore_backup(
-                    target_path=p,
-                    backup_zip=backup_zip,
-                    expected_baseline_sha256=session.baseline_sha256,
-                )
-                restored_bytes = p.read_bytes()
-                session.baseline_bytes = restored_bytes
-                session.baseline_sha256 = compute_sha256(restored_bytes)
-                session.editor = SaveEditor(restored_bytes, strict_crc=True)
-                session.revision += 1
+                res = session.restore_from_backup(backup_name)
                 CURRENT_EDITOR = session.editor
                 CURRENT_ORIGINAL_BYTES = session.baseline_bytes
-                safety_name = Path(restore_res["backup_path"]).name if restore_res.get("backup_path") else "pre_restore_backup.zip"
-                self.send_json(200, {"status": "success", "safety_backup": safety_name})
+                self.send_json(200, res)
             except ConcurrencyConflictError as ce:
                 self.send_json(409, {"error": str(ce), "conflict": True})
+            except SaveValidationError as ve:
+                self.send_json(400, {"error": str(ve)})
             except Exception as e:
                 self.send_json(500, {"error": f"Restore failed: {str(e)}"})
 
@@ -767,19 +735,23 @@ class P5RWebHandler(SimpleHTTPRequestHandler):
             if not session:
                 self.send_json(401, {"error": "Authentication failed: Valid session capability token required."})
                 return
-            if not target_path or not Path(target_path).is_file():
-                self.send_json(400, {"error": "Valid comparison target save path is required."})
-                return
             try:
-                cmp_res = compare_saves(
-                    session.baseline_bytes,
-                    Path(target_path),
-                    label_a="Current Save",
-                    label_b=Path(target_path).name,
-                )
+                if "target_data" in data:
+                    target = decode_bounded_base64(data["target_data"], MAX_SAVE_FILE_BYTES)
+                    raw_label = str(data.get("target_name") or "Uploaded save")
+                    label = Path(raw_label.replace("\\", "/")).name[:128] or "Uploaded save"
+                elif target_path and Path(target_path).is_file():
+                    target = Path(target_path)
+                    label = target.name
+                else:
+                    self.send_json(400, {"error": "Select a comparison save first."})
+                    return
+                cmp_res = compare_saves(session.baseline_bytes, target, label_a="Current Save", label_b=label)
                 self.send_json(200, cmp_res)
+            except (ValueError, TypeError, OSError) as e:
+                self.send_json(400, {"error": f"Cannot compare that save: {e}"})
             except Exception as e:
-                self.send_json(500, {"error": f"Comparison failed: {str(e)}"})
+                self.send_json(500, {"error": f"Comparison failed: {e}"})
 
         elif parsed.path == "/api/stage":
             session = SESSION_MANAGER.get_session_by_token(token) if token else None
@@ -787,24 +759,46 @@ class P5RWebHandler(SimpleHTTPRequestHandler):
                 self.send_json(401, {"error": "Authentication failed: Valid session capability token required."})
                 return
             action = data.get("action", "stage") if isinstance(data, dict) else "stage"
-            if action == "clear":
-                session.clear_staged_changes()
-                self.send_json(200, {"status": "success", "staged_changes": []})
-            elif action == "prepare":
-                prep_res = session.prepare_staged_transaction()
-                self.send_json(200, prep_res)
-            elif action == "confirm":
-                st_token = data.get("stage_token", "")
-                p_digest = data.get("patch_digest")
-                conf_res = session.confirm_staged_transaction(st_token, patch_digest=p_digest)
-                self.send_json(200, conf_res)
-            else:
-                cat = data.get("category", "general")
-                key = data.get("key", "unspecified")
-                val = data.get("value")
-                old_val = data.get("old_value")
-                session.stage_field_change(cat, key, val, old_val=old_val)
-                self.send_json(200, {"status": "success", "staged_changes": session.get_staged_summary()})
+            try:
+                if action == "clear":
+                    session.clear_staged_changes()
+                    self.send_json(200, {"status": "success", "staged_changes": []})
+                elif action == "prepare":
+                    prep_res = session.prepare_staged_transaction()
+                    self.send_json(200, prep_res)
+                elif action == "confirm":
+                    st_token = data.get("stage_token", "")
+                    p_digest = data.get("patch_digest")
+                    conf_res = session.confirm_staged_transaction(st_token, patch_digest=p_digest)
+                    self.send_json(200, conf_res)
+                elif action == "stage_batch":
+                    edits = data.get("edits", [])
+                    if not isinstance(edits, list):
+                        self.send_json(400, {"error": "edits must be a list."})
+                        return
+                    for ed_item in edits:
+                        if not isinstance(ed_item, dict):
+                            raise SaveValidationError("Each staged edit must be an object.")
+                        session.stage_field_change(
+                            ed_item.get("category", "general"),
+                            ed_item.get("key", "unspecified"),
+                            ed_item.get("value"),
+                            old_val=ed_item.get("old_value"),
+                        )
+                    self.send_json(200, {"status": "success", "staged_changes": session.get_staged_summary()})
+                else:
+                    cat = data.get("category", "general")
+                    key = data.get("key", "unspecified")
+                    val = data.get("value")
+                    old_val = data.get("old_value")
+                    session.stage_field_change(cat, key, val, old_val=old_val)
+                    self.send_json(200, {"status": "success", "staged_changes": session.get_staged_summary()})
+            except ConcurrencyConflictError as ce:
+                self.send_json(409, {"error": str(ce), "conflict": True})
+            except SaveValidationError as ve:
+                self.send_json(400, {"error": str(ve)})
+            except Exception as e:
+                self.send_json(500, {"error": f"Stage failed: {str(e)}"})
 
         elif parsed.path == "/api/transfer":
             source_path = data.get("source_path", "").strip() if isinstance(data, dict) else ""
@@ -817,13 +811,14 @@ class P5RWebHandler(SimpleHTTPRequestHandler):
                 return
             action = data.get("action", "preview") if isinstance(data, dict) else "preview"
             try:
-                src_bytes = Path(source_path).read_bytes()
+                src_bytes = read_bounded_file(Path(source_path).resolve(), MAX_SAVE_FILE_BYTES)
                 if action == "confirm":
                     transfer_token = data.get("transfer_token", "")
                     if not transfer_token:
                         self.send_json(400, {"error": "Transfer confirmation token is required."})
                         return
-                    res = session.confirm_and_commit_transfer(transfer_token, src_bytes)
+                    mode = data.get("mode")
+                    res = session.confirm_and_commit_transfer(transfer_token, src_bytes, mode=mode)
                     CURRENT_EDITOR = session.editor
                     CURRENT_ORIGINAL_BYTES = session.baseline_bytes
                     self.send_json(200, {"status": "success", "result": res})
@@ -842,7 +837,23 @@ class P5RWebHandler(SimpleHTTPRequestHandler):
             except Exception as e:
                 self.send_json(500, {"error": f"Transfer failed: {str(e)}"})
 
+    def _finish_load_session(self, raw_bytes: bytes, file_path: str, is_uploaded: bool):
+        global CURRENT_EDITOR, CURRENT_FILE_PATH, CURRENT_ORIGINAL_BYTES
+        session = SESSION_MANAGER.create_session(raw_bytes, file_path=file_path, is_uploaded=is_uploaded)
+        CURRENT_EDITOR = session.editor
+        CURRENT_FILE_PATH = session.file_path
+        CURRENT_ORIGINAL_BYTES = session.baseline_bytes
+        instances.update_save(CURRENT_FILE_PATH)
+        resp = _build_loaded_save_payload(session.editor, CURRENT_FILE_PATH)
+        resp["session_id"] = session.session_id
+        resp["token"] = session.capability_token
+        resp["revision"] = session.revision
+        resp["baseline_sha256"] = session.baseline_sha256
+        resp["is_uploaded"] = session.is_uploaded
+        self.send_json(200, resp)
+
     def send_json(self, code, payload):
+        body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
@@ -853,7 +864,7 @@ class P5RWebHandler(SimpleHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
         self.end_headers()
-        self.wfile.write(json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+        self.wfile.write(body_bytes)
 
 def start_server():
     server = HTTPServer(("127.0.0.1", PORT), P5RWebHandler)

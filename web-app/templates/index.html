@@ -205,11 +205,11 @@
               </div>
               <div>
                 <label style="font-size:10px; font-weight:900; color:var(--p5-muted);">MAX HP</label>
-                <input type="number" id="memberHP" class="p5-input" style="width:100%; font-size:15px; font-weight:900;" min="1" max="999">
+                <input type="number" id="memberHP" class="p5-input" style="width:100%; font-size:15px; font-weight:900;" min="0" max="999">
               </div>
               <div>
                 <label style="font-size:10px; font-weight:900; color:var(--p5-muted);">MAX SP</label>
-                <input type="number" id="memberSP" class="p5-input" style="width:100%; font-size:15px; font-weight:900;" min="1" max="999">
+                <input type="number" id="memberSP" class="p5-input" style="width:100%; font-size:15px; font-weight:900;" min="0" max="999">
               </div>
             </div>
 
@@ -532,6 +532,7 @@
              PENDING CHANGES (<span id="pendingChangesCount">0</span>)
           </div>
         </div>
+        <p id="pendingChangesDestination" role="status" style="overflow-wrap:anywhere; font-size:12px; color:var(--p5-muted);"></p>
         <p style="font-size:12px; color:var(--p5-muted); margin-bottom:10px;">These exact changes will be written when you confirm. Anything not listed stays untouched.</p>
         <div id="pendingChangesList" style="flex:1; overflow-y:auto; max-height:380px; display:flex; flex-direction:column; gap:4px;"></div>
         <div style="display:flex; justify-content:flex-end; gap:10px; margin-top:15px; padding-top:10px; border-top:1px solid #222;">
@@ -704,8 +705,11 @@
 
       <div style="display:flex; gap:8px; align-items:center;">
         <button id="discardStagedBtn" class="p5-btn-action secondary" style="display:none;" onclick="discardStagedChanges()"><span>DISCARD STAGED</span></button>
-        <button class="save-deck-btn" onclick="saveActiveSaveFile()">
-          <span>SAVE CHANGES & RE-SIGN (CRC + AES) ★</span>
+        <button id="secondaryCopyButton" class="p5-btn-action secondary" onclick="saveActiveSaveFile('copy')" title="Export a separate file without changing the loaded slot">
+          <span>SAVE A COPY</span>
+        </button>
+        <button class="save-deck-btn" onclick="saveActiveSaveFile()" title="Save edits to the loaded slot after a verified backup">
+          <span id="primarySaveLabel">SAVE</span>
         </button>
       </div>
     </footer>
@@ -879,12 +883,12 @@
 
       <!-- Compare Target Controls -->
       <div style="display:flex; gap:10px; margin-bottom:14px; align-items:center;">
-        <select id="compareTargetSelect" class="p5-select" style="flex:1;">
+        <select id="compareTargetSelect" onchange="selectCompareTarget()" class="p5-select" style="flex:1;">
           <option value="">-- Select Target Save to Compare --</option>
         </select>
         <button class="p5-btn-action secondary" onclick="document.getElementById('compareFileInput').click()"><span>📁 BROWSE...</span></button>
         <input type="file" id="compareFileInput" style="display:none;" accept=".DAT,.BIN,.dat,.bin" onchange="onCompareFileSelected(event)">
-        <button class="p5-btn-action" onclick="runComparison()"><span>COMPARE</span></button>
+        <button class="p5-btn-action" onclick="runSaveComparison()"><span>COMPARE</span></button>
       </div>
 
       <div id="compareContent" style="overflow-y:auto; padding-right:8px; display:flex; flex-direction:column; gap:16px;">
@@ -953,5 +957,6 @@
   </div>
 
   <script src="/app.js?v=20260819_compfix"></script>
+  <script src="/save_transactions.js?v=20261202_rel"></script>
 </body>
 </html>

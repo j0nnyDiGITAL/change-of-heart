@@ -371,6 +371,10 @@ class TestCategoryStructuralIntegrity(unittest.TestCase):
     def test_all_10_categories_roundtrip_repack(self):
         """Simultaneous write across all 10 categories must survive save_to_bytes and reload."""
         e = make_pc_editor()
+        import struct
+        d = bytearray(e.parser.data_payload)
+        struct.pack_into("<I", d, 0, 0x31)
+        e.parser.data_payload = bytes(d)
         test_writes = [
             (0x2001, 5, "stack"),    # Consumable
             (0x6001, 3, "stack"),    # Infiltration
@@ -500,8 +504,10 @@ class TestCompendiumUnlockAllWiring(unittest.TestCase):
     def setUp(self):
         with open(os.path.join(ROOT, "web-app", "static", "app.js"), encoding="utf-8") as f:
             self.src = f.read()
-        with open(os.path.join(ROOT, "server.py"), encoding="utf-8") as f:
-            self.server_src = f.read()
+        with open(os.path.join(ROOT, "web-app", "static", "save_transactions.js"), encoding="utf-8") as f:
+            self.tx_src = f.read()
+        with open(os.path.join(ROOT, "core", "session.py"), encoding="utf-8") as f:
+            self.session_src = f.read()
 
     def _unlock_fn_src(self):
         m = re.search(r"function unlockFullCompendium\(\) \{.*?\n\}", self.src, re.S)
@@ -518,14 +524,14 @@ class TestCompendiumUnlockAllWiring(unittest.TestCase):
         self.assertNotIn("STUB_COMPENDIUM_IDS.has(id)", fn)
 
     def test_payload_carries_unlock_flag_and_resets(self):
-        self.assertIn("CURRENT_SAVE.unlock_compendium = true", self.src,
-                      "/api/save payload must carry the unlock_compendium flag")
-        self.assertGreaterEqual(self.src.count("UNLOCK_COMPENDIUM_PENDING = false"), 2,
-                                "flag must reset after save and on compendium reset")
+        self.assertIn('key: "unlock_compendium", value: true', self.tx_src,
+                      "staged edits must carry the unlock_compendium flag")
+        self.assertIn("UNLOCK_COMPENDIUM_PENDING = false", self.src)
+        self.assertIn("UNLOCK_COMPENDIUM_PENDING = false", self.tx_src)
 
     def test_server_applies_flag_via_verified_unlock(self):
-        self.assertIn('data.get("unlock_compendium")', self.server_src)
-        self.assertIn("unlock_compendium_100()", self.server_src)
+        self.assertIn('data.get("unlock_compendium")', self.session_src)
+        self.assertIn("unlock_compendium_100()", self.session_src)
 
     def test_unlock_sets_every_live_bit_including_party_range(self):
         """Behavioral: unlock_compendium_100() sets ALL non-dead mask bits —
@@ -573,8 +579,10 @@ class TestInventoryRemovalPersistence(unittest.TestCase):
                       "payload must be computed as a diff against the load baseline")
         self.assertIn("cur===was", fn.replace(" ", ""),
                       "diff must skip untouched ids")
-        # and executeSavePayload must use it
-        self.assertIn("const normPayload = buildInventoryPayload();", self.src)
+        # and collectTypedEdits in save_transactions.js must use it
+        with open(os.path.join(ROOT, "web-app", "static", "save_transactions.js"), encoding="utf-8") as tx_f:
+            tx_src = tx_f.read()
+        self.assertIn("const normPayload = buildInventoryPayload();", tx_src)
 
     def test_removal_persists_untouched_preserved(self):
         """Behavioral: baseline {stackA:5, stackB:3, gear:owned}; user discards
@@ -637,8 +645,10 @@ class TestInventoryUXSuite(unittest.TestCase):
                    "openInvContextMenu", "initInventoryKeyboard",
                    "makeShareCode", "parseShareCode", "importBagShareCode"]:
             self.assertIn(f"function {fn}(", self.src, f"{fn} missing")
-        # R1: save flow reviews before writing
-        self.assertIn("if (!skipReview && changeCount > 0)", self.src)
+        # R1: save flow reviews before writing (in save_transactions.js)
+        with open(os.path.join(ROOT, "web-app", "static", "save_transactions.js"), encoding="utf-8") as tx_f:
+            tx_src = tx_f.read()
+        self.assertIn("showPendingChangesModal(", tx_src)
         # R2: dirty rows expose revert inside the roster renderer
         self.assertIn("revertItemToBaseline(", self.src.split("function renderUnifiedItemList")[1])
         # R5: keyboard guard — no stepping when typing in inputs

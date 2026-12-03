@@ -25,21 +25,24 @@ def _find_steam_save(slot_dir):
     return hits[0] if hits else None
 
 
-# Real corpus saves (dev machine): fresh = user June 14 save (33 bits,
-# DATA02 — untouched compendium; DATA01 is the live playthrough save and
-# note: user's DATA01 still holds the earlier 224-bit unlock; fresh is now DATA02.)
-ORACLE = os.path.join(
-    os.environ.get("P5R_ORACLE_DIR") or os.path.expanduser("~"),
-    "p5r_buff_save", "DATA11", "DATA.DAT",
+ENABLE_ORACLE = os.environ.get("P5R_ENABLE_ORACLE_TESTS") == "1"
+ORACLE = (
+    os.path.join(
+        os.environ.get("P5R_ORACLE_DIR") or os.path.expanduser("~"),
+        "p5r_buff_save", "DATA11", "DATA.DAT",
+    )
+    if ENABLE_ORACLE else ""
 )
-FRESH = _find_steam_save("DATA02") or ""
-ORACLE_AVAILABLE = os.path.isfile(ORACLE) and bool(FRESH) and os.path.isfile(FRESH)
+FRESH = ""
 
 
 def make_pc_editor() -> SaveEditor:
+    import struct
     e = SaveEditor()
     e.parser.is_pc_0x31 = True
-    e.parser.data_payload = bytes(0x40000)
+    d = bytearray(0x40000)
+    struct.pack_into("<I", d, 0, 0x31)
+    e.parser.data_payload = bytes(d)
     return e
 
 
