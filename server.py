@@ -110,7 +110,7 @@ def build_reference_db():
     BAD_PERSONA_NAMES = {"", "RESERVE", "???", "BLANK", "----------", "P5 Unused"}
     ptable = ed._load_table("Personas.txt") or {}
     for pid, name in sorted(ptable.items()):
-        if pid == 0 or name in BAD_PERSONA_NAMES or pid in SaveEditor.PC31_STOCK_LEGACY_IDS:
+        if pid == 0 or name in BAD_PERSONA_NAMES or pid in SaveEditor.PC31_BLOCKED_STOCK_IDS:
             continue
         if name.startswith("Lab "):  # dev/test-only personas, not in NAME.TBL
             continue
@@ -182,6 +182,7 @@ def build_reference_db():
         pass
     db["skill_meta"] = skill_meta
 
+    # Exclude crash-marked stock IDs before deduping.
     # Dedupe by NAME across all three lists (verified 2026-08-16): the
     # Ruimusume dumps carry one row per persona-slot, so one trait/skill/
     # persona can appear under several ids (e.g. "Ultimate Vessel" x9 =
@@ -304,7 +305,7 @@ REFERENCE_DB = build_reference_db()
 import gzip as _gzip
 _REFERENCE_DB_JSON = json.dumps(REFERENCE_DB).encode("utf-8")
 _REFERENCE_DB_GZ = _gzip.compress(_REFERENCE_DB_JSON, mtime=0)
-BUILD_ID = "v2.0.0-final"
+BUILD_ID = "v2.0.1"
 CURRENT_EDITOR = None
 CURRENT_FILE_PATH = None
 CURRENT_ORIGINAL_BYTES = None

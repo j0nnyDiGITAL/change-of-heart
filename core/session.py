@@ -661,6 +661,7 @@ class SaveSession:
                 pid = p_args.get("persona_id")
                 if pid is None:
                     pid = int(cur_s.get("persona_id", 0))
+                same_persona = pid != 0 and pid == cur_s.get("persona_id")
                 res = target_editor.set_persona_stock_slot(
                     member_slot=0,
                     stock_k=s_slot,
@@ -668,8 +669,8 @@ class SaveSession:
                     level=p_args["level"] if p_args["level"] is not None else int(cur_s.get("level", 1)),
                     trait_id=p_args["trait_id"] if p_args["trait_id"] is not None else int(cur_s.get("trait_id", 0)),
                     exp=p_args["exp"] if p_args["exp"] is not None else int(cur_s.get("exp", 0)),
-                    skills=p_args["skills"],
-                    stats=p_args["stats"],
+                    skills=cur_s.get("skills") if same_persona and p_args["skills"] is None else p_args["skills"],
+                    stats=cur_s.get("stats") if same_persona and p_args["stats"] is None else p_args["stats"],
                     flags=p_args["flags"] if p_args["flags"] is not None else int(cur_s.get("flags", 1)),
                 )
                 if res.get("status") not in ("ok", "success"):

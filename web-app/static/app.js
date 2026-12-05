@@ -960,14 +960,18 @@ function onPersonaSelectChange() {
       portraitEl.style.display = "none";
     }
   }
-  saveCurrentDeckToActiveTarget();
+  saveCurrentDeckToActiveTarget(true);
 }
 
-function saveCurrentDeckToActiveTarget() {
+function saveCurrentDeckToActiveTarget(explicitPersonaSelection = false) {
   if (!CURRENT_SAVE) return;
 
-  const pidRaw = parseInt(document.getElementById("personaSelect").value, 10);
-  const pid = Number.isNaN(pidRaw) ? 0 : pidRaw;
+  const member = CURRENT_SAVE.party[ACTIVE_MEMBER_INDEX];
+  if (!member) return;
+
+  const pid = parseInt(document.getElementById("personaSelect").value, 10);
+  // Do not turn a missing option or a stat edit into an empty-slot write.
+  if (Number.isNaN(pid) || (pid === 0 && (!explicitPersonaSelection || member.slot !== 0))) return;
   const isEmpty = pid === 0;
   const pName = isEmpty ? "Empty Slot" : (DB.personas.find(p => p.id === pid)?.name || "Persona");
   const lvlRaw = parseInt(document.getElementById("personaLevel").value, 10);
@@ -991,9 +995,6 @@ function saveCurrentDeckToActiveTarget() {
     const sv = el ? parseInt(el.value, 10) : 0;
     skills.push(Number.isNaN(sv) ? 0 : sv);
   }
-
-  const member = CURRENT_SAVE.party[ACTIVE_MEMBER_INDEX];
-  if (!member) return;
 
   if (member.slot === 0) {
     // Joker: save to current stock slot

@@ -999,7 +999,7 @@ class SaveEditor:
             if table and persona_id not in table:
                 return {"status": "invalid",
                         "message": f"persona_id 0x{persona_id:04X} not in Personas.txt"}
-            if persona_id in self.PC31_STOCK_LEGACY_IDS:
+            if persona_id in self.PC31_BLOCKED_STOCK_IDS:
                 return {"status": "invalid",
                         "message": f"persona_id 0x{persona_id:04X} is a legacy/cut entry the game never uses — refusing."}
             if persona_id in self.PC31_LAB_PERSONA_IDS:
@@ -1122,6 +1122,8 @@ class SaveEditor:
     # them into a stock slot risks Velvet Room / battle animation crashes.
     # Verified 2026-08-16: never present in 12 real saves' stock arrays.
     PC31_STOCK_LEGACY_IDS = {0x0DB, 0x0DC, 0x0DD, 0x0DE, 0x0E0}
+    # Personas.txt marks this duplicate Lucifer as crashing; use 0x00FD for Royal stock.
+    PC31_BLOCKED_STOCK_IDS = PC31_STOCK_LEGACY_IDS | {0x00E6}
     # Dev/test-only personas ("Lab Kelpie" etc) present in the dump but not
     # in the game's NAME.TBL — never usable by players. Verified 2026-08-16.
     PC31_LAB_PERSONA_IDS = {440, 441, 442, 443, 444, 445, 446, 447, 448, 449, 450}
@@ -1185,9 +1187,9 @@ class SaveEditor:
             table = self._load_table("Personas.txt")
             if table and persona_id not in table:
                 return {"status": "invalid", "message": f"persona_id 0x{persona_id:04X} not in Personas.txt"}
-            if persona_id in self.PC31_STOCK_LEGACY_IDS:
+            if persona_id in self.PC31_BLOCKED_STOCK_IDS:
                 return {"status": "invalid",
-                        "message": f"persona_id 0x{persona_id:04X} is a P5-legacy duplicate with no Royal model — refusing."}
+                        "message": f"persona_id 0x{persona_id:04X} is a legacy or crash-marked stock entry - refusing."}
             if persona_id in self.PC31_LAB_PERSONA_IDS:
                 return {"status": "invalid",
                         "message": f"persona_id 0x{persona_id:04X} is a dev/test-only persona (Lab) — refusing."}
