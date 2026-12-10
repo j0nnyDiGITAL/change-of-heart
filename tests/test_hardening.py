@@ -400,13 +400,23 @@ class TestCategoryStructuralIntegrity(unittest.TestCase):
             else:
                 self.assertEqual(norm["stacks"].get(iid), qty, f"Stack 0x{iid:04X} wrong qty after reload")
     def test_spec_bundles_all_data_and_templates(self):
-        """P5R_Save_Editor.spec must bundle the data directory and web templates."""
-        spec_path = os.path.join(ROOT, "P5R_Save_Editor.spec")
-        with open(spec_path, "r", encoding="utf-8") as f:
-            content = f.read()
-        self.assertIn("('data', 'data')", content, "spec file must bundle whole data folder dynamically")
-        self.assertIn("('web-app/templates', 'web-app/templates')", content)
-        self.assertIn("('web-app/static', 'web-app/static')", content)
+        """The public build includes required editor files and no game assets."""
+        import ast
+        from pathlib import Path
+
+        root = Path(ROOT)
+        tree = ast.parse((root / "P5R_Save_Editor.spec").read_text(encoding="utf-8"))
+        lists = [ast.literal_eval(node.value) for node in tree.body
+                 if isinstance(node, ast.Assign)
+                 and any(isinstance(t, ast.Name) and t.id == "data_files" for t in node.targets)]
+        self.assertEqual(len(lists), 1)
+        expected = {(f"data/{p.name}", "data") for p in (root / "data").iterdir()
+                    if p.is_file() and p.suffix in {".txt", ".json"}}
+        expected.add(("web-app/templates/index.html", "web-app/templates"))
+        expected.update((f"web-app/static/{f}", "web-app/static")
+                        for f in ("app.js", "app.css", "save_transactions.js"))
+        self.assertCountEqual(lists[0], expected)
+        self.assertTrue(all((root / src).is_file() for src, _ in lists[0]))
 
 
 class TestVirtualScrollPerfGate(unittest.TestCase):

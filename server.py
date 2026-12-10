@@ -305,7 +305,7 @@ REFERENCE_DB = build_reference_db()
 import gzip as _gzip
 _REFERENCE_DB_JSON = json.dumps(REFERENCE_DB).encode("utf-8")
 _REFERENCE_DB_GZ = _gzip.compress(_REFERENCE_DB_JSON, mtime=0)
-BUILD_ID = "v2.0.1"
+BUILD_ID = "v2.0.2"
 CURRENT_EDITOR = None
 CURRENT_FILE_PATH = None
 CURRENT_ORIGINAL_BYTES = None

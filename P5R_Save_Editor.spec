@@ -6,11 +6,29 @@ block_cipher = None
 
 SPEC_DIR = Path(SPECPATH).resolve()
 
-# Complete list of data files - automatically include the whole data directory
+# Public Windows data allowlist: no extracted game artwork, fonts, or other private assets.
 data_files = [
-    ('data', 'data'),
-    ('web-app/templates', 'web-app/templates'),
-    ('web-app/static', 'web-app/static'),
+    ('data/Accessories.txt', 'data'),
+    ('data/Items.txt', 'data'),
+    ('data/Keyitems&essentials.txt', 'data'),
+    ('data/Outfits.txt', 'data'),
+    ('data/Personas.txt', 'data'),
+    ('data/Protectors.txt', 'data'),
+    ('data/Royal_ConsumableItemNames.txt', 'data'),
+    ('data/Royal_KeyItemNames.txt', 'data'),
+    ('data/Skill Cards.txt', 'data'),
+    ('data/Skill ID.txt', 'data'),
+    ('data/SkillMeta.txt', 'data'),
+    ('data/Tools&materials.txt', 'data'),
+    ('data/Traits.txt', 'data'),
+    ('data/Treasure.txt', 'data'),
+    ('data/Weapon melee.txt', 'data'),
+    ('data/Weapon ranged.txt', 'data'),
+    ('data/compendium_templates.json', 'data'),
+    ('web-app/templates/index.html', 'web-app/templates'),
+    ('web-app/static/app.js', 'web-app/static'),
+    ('web-app/static/app.css', 'web-app/static'),
+    ('web-app/static/save_transactions.js', 'web-app/static'),
 ]
 
 import site
@@ -75,7 +93,7 @@ exe = EXE(
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
+    upx=False,
     upx_exclude=[],
     runtime_tmpdir=None,
     console=False,
