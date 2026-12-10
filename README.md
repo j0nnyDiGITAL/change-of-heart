@@ -19,13 +19,13 @@
 
 ## Download Change of Heart 2.0
 
-**[Download the Windows ZIP](https://github.com/j0nnyDiGITAL/change-of-heart/releases/tag/v2.0.0)** · [Previous v1.1.3 release](https://github.com/j0nnyDiGITAL/change-of-heart/releases/tag/v1.1.3)
+**[Latest Windows release](https://github.com/j0nnyDiGITAL/change-of-heart/releases/latest)** · [Previous v1.1.3 release](https://github.com/j0nnyDiGITAL/change-of-heart/releases/tag/v1.1.3)
 
 > **A Rust rewrite is in the works.** The goal is a more polished desktop app that keeps compatibility with existing Steam saves and preserves the backup and recovery safeguards. The Windows build linked above is the current release.
 
 For Persona 5 Royal on **Windows / Steam**. Extract the ZIP and run **P5R_Save_Editor.exe** with the game closed. **Save** updates the selected slot after verifying a backup. **Save a Copy** exports a separate file and leaves the slot unchanged. Review the changes before confirming.
 
-This is an unofficial fan tool. It retains the existing artwork and is not endorsed by Atlus or Sega.
+This is an unofficial fan tool and is not endorsed by Atlus or Sega. The current Windows ZIP does not bundle game artwork.
 
 
 ---
@@ -91,7 +91,7 @@ This project was built across intensive collaborative AI-assisted reverse-engine
 
 ## 🚀 Quick Start (Standalone App)
 
-1. Download the latest **`P5R_Save_Editor.exe`** from the [**Releases**](https://github.com/j0nnyDiGITAL/change-of-heart/releases/latest) tab.
+1. Download and extract the Windows ZIP from the [latest release](https://github.com/j0nnyDiGITAL/change-of-heart/releases/latest).
 2. Double-click to run — it opens a self-contained native window (PyWebView / Edge WebView2 engine) hosting the local studio. Fully self-contained: no Python install required. The bundled backend serves on `127.0.0.1:3000`.
 3. Select your Steam save slot from the dropdown and click **LOAD SAVE**.
 4. Make your edits and click **★ RE-SIGN & SAVE TO DISK**.
@@ -99,9 +99,9 @@ This project was built across intensive collaborative AI-assisted reverse-engine
 ## 📥 Download Standalone Executable
 
 No Python or terminal required! Just grab the latest standalone release:  
-👉 **[Download CHANGE_OF_HEART_v1.1.2_WINDOWS.zip (Latest Release)](https://github.com/j0nnyDiGITAL/change-of-heart/releases/latest)**
+👉 **[Get the latest Windows ZIP](https://github.com/j0nnyDiGITAL/change-of-heart/releases/latest)**
 
-1. Download and extract `CHANGE_OF_HEART_v1.1.2_WINDOWS.zip`.
+1. Download and extract the Windows ZIP from the release page.
 2. Double-click `P5R_Save_Editor.exe`.
 3. The editor will automatically detect your Steam saves and open the studio window.
 
