@@ -128,8 +128,8 @@ function collectTypedEdits() {
         pPatch.stats = cStats;
         pChanged = true;
       }
-      const bSkills = (bp.skills || []).map((s) => (typeof s === "object" ? s.id : s));
-      const cSkills = (cp.skills || []).map((s) => (typeof s === "object" ? s.id : s));
+      const bSkills = (bp.skills || []).map(personaSkillId);
+      const cSkills = (cp.skills || []).map(personaSkillId);
       if (JSON.stringify(cSkills) !== JSON.stringify(bSkills)) {
         pPatch.skills = cSkills;
         pChanged = true;
@@ -171,8 +171,8 @@ function collectTypedEdits() {
       sPatch.stats = cSt;
       sChanged = true;
     }
-    const bSk = (bs.skills || []).map((s) => (typeof s === "object" ? s.id : s));
-    const cSk = (cs.skills || []).map((s) => (typeof s === "object" ? s.id : s));
+    const bSk = (bs.skills || []).map(personaSkillId);
+    const cSk = (cs.skills || []).map(personaSkillId);
     if (JSON.stringify(cSk) !== JSON.stringify(bSk)) {
       sPatch.skills = cSk;
       sChanged = true;

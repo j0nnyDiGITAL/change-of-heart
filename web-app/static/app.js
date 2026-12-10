@@ -963,14 +963,15 @@ function onPersonaSelectChange() {
   saveCurrentDeckToActiveTarget(true);
 }
 
-function saveCurrentDeckToActiveTarget(explicitPersonaSelection = false) {
+function saveCurrentDeckToActiveTarget(explicitPersonaSelection = false, editedSkillSlot = null) {
   if (!CURRENT_SAVE) return;
 
   const member = CURRENT_SAVE.party[ACTIVE_MEMBER_INDEX];
   if (!member) return;
 
   const pid = parseInt(document.getElementById("personaSelect").value, 10);
-  // Do not turn a missing option or a stat edit into an empty-slot write.
+  // A select has a blank value when the stored ID has no matching option.
+  // Never turn a missing option or a stat change into an empty-slot write.
   if (Number.isNaN(pid) || (pid === 0 && (!explicitPersonaSelection || member.slot !== 0))) return;
   const isEmpty = pid === 0;
   const pName = isEmpty ? "Empty Slot" : (DB.personas.find(p => p.id === pid)?.name || "Persona");
@@ -989,11 +990,17 @@ function saveCurrentDeckToActiveTarget(explicitPersonaSelection = false) {
     _stat("stat_ag"),
     _stat("stat_lu")
   ];
-  const skills = [];
-  for (let i = 0; i < 8; i++) {
-    const el = document.getElementById(`skillSlot_${i}`);
-    const sv = el ? parseInt(el.value, 10) : 0;
-    skills.push(Number.isNaN(sv) ? 0 : sv);
+  // The save owns all eight slots. Only an explicit skill edit reads a dropdown.
+  const previous = member.slot === 0
+    ? CURRENT_SAVE.joker_stock?.[ACTIVE_STOCK_SLOT]
+    : member.persona;
+  const skills = Array.from({ length: 8 }, (_, i) =>
+    isEmpty ? 0 : personaSkillId(previous?.skills?.[i]));
+  if (!isEmpty && Number.isInteger(editedSkillSlot) && editedSkillSlot >= 0 && editedSkillSlot < 8) {
+    const value = document.getElementById(`skillSlot_${editedSkillSlot}`)?.value;
+    if (typeof value === "string" && /^\d+$/.test(value)) {
+      skills[editedSkillSlot] = Number(value);
+    }
   }
 
   if (member.slot === 0) {
@@ -1066,22 +1073,29 @@ function maxLevelActiveMember() {
   saveCurrentDeckToActiveTarget();
 }
 
+function personaSkillId(skill) {
+  const id = Number(skill && typeof skill === "object" ? skill.id : skill);
+  return Number.isInteger(id) && id > 0 ? id : 0;
+}
+
 function renderSkillsGrid(skills) {
   const container = document.getElementById("skillsGrid");
   if (!container) return;
   container.innerHTML = "";
 
   for (let i = 0; i < 8; i++) {
-    const curSkillId = (skills && skills[i]) ? (typeof skills[i] === 'object' ? skills[i].id : skills[i]) : 0;
+    const curSkillId = personaSkillId(skills?.[i]);
     const select = document.createElement("select");
     select.className = "p5-select";
     select.id = `skillSlot_${i}`;
     select.style.fontSize = "12px";
-    select.onchange = () => saveCurrentDeckToActiveTarget();
+    select.onchange = () => saveCurrentDeckToActiveTarget(false, i);
 
     const EL_NAMES = {0:"Phys",1:"Gun",2:"Fire",3:"Ice",4:"Elec",5:"Wind",6:"Psy",7:"Nuke",8:"Bless",9:"Curse",10:"Almighty"};
     let opts = `<option value="0">-- (Empty Skill) --</option>`;
+    let hasCurrent = curSkillId === 0;
     (DB.skills || []).forEach((sk) => {
+      if (Number(sk.id) === curSkillId) hasCurrent = true;
       const meta = (DB.skill_meta || {})[sk.id];
       let tag = "";
       if (meta) {
@@ -1089,8 +1103,11 @@ function renderSkillsGrid(skills) {
         const cost = meta.cost > 0 ? (meta.costtype === 1 ? ` ${meta.cost}% HP` : meta.costtype === 2 ? ` ${meta.cost} SP` : "") : "";
         if (el !== "—" || cost) tag = ` [${el}${cost}]`;
       }
-      opts += `<option value="${sk.id}" ${sk.id === curSkillId ? 'selected' : ''}>${sk.name}${tag}</option>`;
+      opts += `<option value="${sk.id}" ${Number(sk.id) === curSkillId ? 'selected' : ''}>${sk.name}${tag}</option>`;
     });
+    if (!hasCurrent) {
+      opts += `<option value="${curSkillId}" selected>Skill #${curSkillId} (not in editor database)</option>`;
+    }
     select.innerHTML = opts;
     container.appendChild(select);
   }

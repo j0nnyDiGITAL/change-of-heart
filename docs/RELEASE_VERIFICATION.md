@@ -8,6 +8,12 @@
 
 ---
 
+## Persona skill preservation (Dec. 9, 2026 Eastern)
+
+- A reported skill wipe after maxing Personas matches a reproduced editor path: dropdowns without a matching skill entry appeared empty and the old form saved those zeros. The reporter's version and original save are unconfirmed.
+- Stats and level edits must preserve all eight loaded skills, including IDs absent from the editor catalog. An explicit skill change may replace or clear that slot only. Removing a whole Persona is a separate explicit action.
+- Release checks: run the Persona regression, verify the staged stat/level patch contains no skill changes, and reopen a fixture save to confirm existing skills survive. Verify the packaged app on a disposable save before publishing. The source fix does not restore already overwritten skills; keep the pre-edit backup.
+
 ## 1. Hard Release Gates Checklist
 
 ### A. Save Safety & Data Integrity (P0)
